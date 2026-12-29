@@ -697,11 +697,13 @@ static BOOL KRWDirectLoadClonedModel(
         if (error) *error = KRWTransportError(4, @"invalid model operation");
         return nil;
     }
-    NSString *uuid = NSUUID.UUID.UUIDString;
+    // Reuse a small package slot so clone packages do not accumulate.
+    static const NSUInteger kCloneReusePool = 2;
     NSUInteger sequence = ++_sequence;
+    NSUInteger slot = sequence % kCloneReusePool;
+    NSString *uuid = [NSString stringWithFormat:@"reuse-%lu", (unsigned long)slot];
     NSString *packageName = [NSString stringWithFormat:
-        @"%04lu-%@-%@.anepackage", (unsigned long)sequence,
-        operationName, uuid];
+        @"krw-reuse-%@-%lu.anepackage", operationName, (unsigned long)slot];
     NSURL *packageURL = [_modelDirectory
         URLByAppendingPathComponent:packageName isDirectory:YES];
     NSFileManager *fileManager = NSFileManager.defaultManager;
@@ -953,19 +955,25 @@ static BOOL KRWDirectLoadClonedModel(
                                            error:error];
             }
 
-            NSString *uuid = NSUUID.UUID.UUIDString;
+            // Reuse a small fixed pool of model files and keys to limit
+            // unique .hwx entries that accumulate in the ANE DataVault.
+            static const NSUInteger kReusePool = 4;
+            NSUInteger slot = _sequence % kReusePool;
+            ++_sequence;
             NSString *filename = [NSString stringWithFormat:
-                @"%04lu-%@-%@.hwx", (unsigned long)++_sequence,
-                operationName, uuid];
+                @"krw-reuse-%@-%lu.hwx", operationName, (unsigned long)slot];
             NSURL *url = [_modelDirectory
                 URLByAppendingPathComponent:filename];
+            // Remove any previous file at this slot so the write is clean.
+            [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
             NSError *writeError = nil;
             if (![data writeToURL:url options:0 error:&writeError]) {
                 if (error) *error = writeError;
                 return nil;
             }
 
-            NSString *key = [NSString stringWithFormat:@"krw-%@", uuid];
+            NSString *key = [NSString stringWithFormat:@"krw-reuse-%@-%lu",
+                             operationName, (unsigned long)slot];
             id model = ((id (*)(id, SEL, id, id))objc_msgSend)(
                 (id)_modelClass, _modelSelector, url, key);
             if (!model || ![model respondsToSelector:_handleSelector]) {
