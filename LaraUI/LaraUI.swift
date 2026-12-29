@@ -1,3 +1,7 @@
+public enum fileloc: String {
+    case globalprefs = "/var/mobile/Library/Preferences/.GlobalPreferences.plist"
+    case coremotion = "/System/Library/PrivateFrameworks/CoreMotion.framework/CoreMotion"
+}
 import SwiftUI
 import UIKit
 
