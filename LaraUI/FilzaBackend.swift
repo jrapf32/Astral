@@ -36,3 +36,22 @@ enum FilzaBackend {
         return String(cString: c)
     }
 }
+
+// Additional helpers from Filza utils
+@_silgen_name("hide_path")
+func hide_path(_ path: UnsafePointer<CChar>) -> UInt64
+
+@_silgen_name("overwrite_system_file")
+func overwrite_system_file(_ to: UnsafeMutablePointer<CChar>, _ from: UnsafeMutablePointer<CChar>) -> UInt64
+
+extension FilzaBackend {
+    static func hidePath(_ path: String) -> UInt64 {
+        path.withCString { hide_path($0) }
+    }
+
+    static func overwriteSystemFile(to: String, from: String) -> UInt64 {
+        var toMut = Array(to.utf8CString)
+        var fromMut = Array(from.utf8CString)
+        return overwrite_system_file(&toMut, &fromMut)
+    }
+}
