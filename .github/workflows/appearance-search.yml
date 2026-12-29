@@ -1,0 +1,22 @@
+name: Appearance search
+on:
+  push:
+    branches: [terminus-ios27-copy]
+    paths:
+      - lara/views/tweaks/AppearanceSearch.swift
+      - Tests/AppearanceSearchTests.swift
+      - .github/workflows/appearance-search.yml
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test Swift search logic
+        run: |
+          swiftc -parse-as-library lara/views/tweaks/AppearanceSearch.swift Tests/AppearanceSearchTests.swift -o "$RUNNER_TEMP/search-tests"
+          "$RUNNER_TEMP/search-tests"
