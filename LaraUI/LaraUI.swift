@@ -515,15 +515,4 @@ public struct ZipArchive {
 }
 
 
-// Additional stubs for remaining views
-public struct scannedapp: Identifiable, Hashable {
-    public var id: String { bundleID }
-    public var bundleID: String
-    public var name: String
-    public init(bundleID: String, name: String) {
-        self.bundleID = bundleID
-        self.name = name
-    }
-}
-
 public func apfsown(path: String, uid: UInt32, gid: UInt32) -> Bool { false }
