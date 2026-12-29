@@ -744,46 +744,66 @@ int ch_list_view_icon_views(uint64_t listView, uint64_t *out, int cap, bool buil
         } \
     } while (0)
 
+    // Prefer the list model directly: -icons on SBIconListView normally mirrors
+    // it, but the model is the authoritative icon set for every page.
+    uint64_t icons = 0;
+    uint64_t model = 0;
+    if (r_responds_main(listView, "model")) {
+        model = r_msg2_main(listView, "model", 0, 0, 0, 0);
+        if (r_is_objc_ptr(model) && r_responds_main(model, "icons"))
+            icons = r_msg2_main_retained(model, "icons");
+    }
+    if (!r_is_objc_ptr(icons) && r_responds_main(listView, "icons"))
+        icons = r_msg2_main_retained(listView, "icons");
+    uint64_t modelIconCount = r_is_objc_ptr(icons)
+        ? r_msg2_main(icons, "count", 0, 0, 0, 0) : 0;
+    if (modelIconCount > 256) modelIconCount = 256;
+
+    int before = 0;
     uint64_t subs = r_msg2_main_retained(listView, "subviews");
     if (subs) {
         uint64_t tmp[257];
         int n = r_array_items_of_class(subs, clsIconView, tmp, 257);
+        before = n;
         for (int i = 0; i < n; i++) CH_ADD_VIEW(tmp[i]);
         r_release(subs);
     }
 
-    uint64_t icons = 0;
-    if (r_responds_main(listView, "icons"))
-        icons = r_msg2_main_retained(listView, "icons");
-    if (!r_is_objc_ptr(icons) && r_responds_main(listView, "model")) {
-        uint64_t model = r_msg2_main(listView, "model", 0, 0, 0, 0);
-        if (r_is_objc_ptr(model) && r_responds_main(model, "icons"))
-            icons = r_msg2_main_retained(model, "icons");
-    }
-    if (!r_is_objc_ptr(icons)) return found;
-
-    uint64_t n = r_msg2_main(icons, "count", 0, 0, 0, 0);
-    if (n > 256) n = 256;
-    bool haveView = r_responds_main(listView, "iconViewForIcon:");
-    bool haveCreate = buildMissing && r_responds_main(listView, "layoutAndCreateIcon:");
     int created = 0;
-    for (uint64_t i = 0; i < n; i++) {
-        uint64_t icon = r_msg2_main(icons, "objectAtIndex:", i, 0, 0, 0);
-        if (!r_is_objc_ptr(icon)) continue;
-        uint64_t view = haveView
-            ? r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0) : 0;
-        if (!r_is_objc_ptr(view) && haveCreate) {
-            r_msg2_main(listView, "layoutAndCreateIcon:", icon, 0, 0, 0);
-            created++;
-            if (haveView)
-                view = r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0);
+    if (buildMissing && r_is_objc_ptr(icons) && modelIconCount > 0) {
+        // -_addIconViewsForIcons: is the layout engine's bulk creation entry
+        // point; unlike -layoutIconsNow it does not depend on the page being
+        // on-screen or its layout pass being scheduled.
+        if (r_responds_main(listView, "_addIconViewsForIcons:")) {
+            r_msg2_main(listView, "_addIconViewsForIcons:", icons, 0, 0, 0);
+            if (found < (int)modelIconCount) created = 1; // signal re-walk
         }
-        if (r_is_objc_ptr(view)) CH_ADD_VIEW(view);
+        if (created == 0 && r_responds_main(listView, "iconViewForIcon:")) {
+            bool haveCreate = r_responds_main(listView, "layoutAndCreateIcon:");
+            for (uint64_t i = 0; i < modelIconCount; i++) {
+                uint64_t icon = r_msg2_main(icons, "objectAtIndex:", i, 0, 0, 0);
+                if (!r_is_objc_ptr(icon)) continue;
+                uint64_t view = r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0);
+                if (!r_is_objc_ptr(view) && haveCreate) {
+                    r_msg2_main(listView, "layoutAndCreateIcon:", icon, 0, 0, 0);
+                    view = r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0);
+                }
+                if (r_is_objc_ptr(view)) CH_ADD_VIEW(view);
+            }
+        }
     }
-    r_release(icons);
-    if (created > 0) {
-        // Pick up any views created as subviews even when iconViewForIcon:
-        // was unavailable.
+
+    // Collect icon views through the model -> view mapping (includes freshly
+    // created ones that may not be in the cached subviews snapshot yet).
+    if (r_is_objc_ptr(icons) && r_responds_main(listView, "iconViewForIcon:")) {
+        for (uint64_t i = 0; i < modelIconCount; i++) {
+            uint64_t icon = r_msg2_main(icons, "objectAtIndex:", i, 0, 0, 0);
+            if (!r_is_objc_ptr(icon)) continue;
+            uint64_t view = r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0);
+            if (r_is_objc_ptr(view)) CH_ADD_VIEW(view);
+        }
+    }
+    if (created || found > before) {
         subs = r_msg2_main_retained(listView, "subviews");
         if (subs) {
             uint64_t tmp[257];
@@ -792,10 +812,16 @@ int ch_list_view_icon_views(uint64_t listView, uint64_t *out, int cap, bool buil
             r_release(subs);
         }
     }
+    if (buildMissing) {
+        ch_logf("[PAGES] listView=0x%llx modelIcons=%llu iconViews=%d (had %d)\n",
+                (unsigned long long)listView,
+                (unsigned long long)modelIconCount,
+                found, before);
+    }
+    if (r_is_objc_ptr(icons)) r_release(icons);
     #undef CH_ADD_VIEW
     return found;
 }
-
 // Home pages (and possibly the dock and other list views, on the fallback
 // path) for the resize and the iOS 26 transform.
 static int rc_collect_home_list_views(uint64_t mgr, uint64_t *out, int cap, const char *tag)
@@ -1529,13 +1555,41 @@ static int rc_apply_icon_info_to_page(uint64_t listView, RCResizeCtx *ctx,
     uint64_t views[ICON_CAP];
     int n = ch_list_view_icon_views(listView, views, ICON_CAP, true);
     int resized = 0, resizable = 0;
+    uint64_t firstResizable = 0;
     for (int i = 0; i < n; i++) {
         RCResizeResult r = rc_resize_icon_view(ctx, views[i]);
         if (r == RCResizeSkipped) continue;
+        if (!firstResizable) firstResizable = views[i];
+        // Also push the info straight into the image view: on iOS 27 the
+        // SBIconView -> SBIconImageView propagation can lag or keep glass /
+        // foreground masks at the old corner radius until this setter runs.
+        uint64_t imageView = r_msg2_main(views[i], "_iconImageView", 0, 0, 0, 0);
+        if (r_is_objc_ptr(imageView) && r_responds_main(imageView, "setIconImageInfo:")) {
+            r_msg2_main_raw(imageView, "setIconImageInfo:",
+                            &ctx->info, sizeof(ctx->info),
+                            NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds_main(imageView, "_updateForegroundViewMask"))
+                r_msg2_main(imageView, "_updateForegroundViewMask", 0, 0, 0, 0);
+        }
         resizable++;
         if (r == RCResizeDone) resized++;
     }
     if (outResizable) *outResizable += resizable;
+    if (firstResizable) {
+        RC_SBIconImageInfo got = {0};
+        bool gotOK = r_msg2_main_struct_ret(firstResizable, "iconImageInfo",
+                                            &got, sizeof(got),
+                                            NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+        uint64_t imageView = r_msg2_main(firstResizable, "_iconImageView", 0, 0, 0, 0);
+        double imageRadius = -1.0;
+        if (r_is_objc_ptr(imageView)) {
+            r_msg2_main_struct_ret(imageView, "continuousCornerRadius",
+                                   &imageRadius, sizeof(imageRadius),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+        }
+        ch_logf("[LAYOUT26]   %s verify info=%.1f r=%.1f ok=%d imageRadius=%.1f\n",
+                what, got.width, got.cornerRadius, gotOK ? 1 : 0, imageRadius);
+    }
     ch_logf("[LAYOUT26]   %s: %d icon view(s), resized %d of %d resizable\n",
             what, n, resized, resizable);
     return resized;
