@@ -30,6 +30,27 @@ BOOL KRWHardwareMTEEnabled(void) {
     return cached != 0;
 }
 
+// Bits 59:56 hold the 4-bit MTE logical tag on A19+ kernel pointers.
+#define KRW_MTE_TAG_MASK 0x0F00000000000000ULL
+#define KRW_MTE_TAG_SHIFT 56
+
+uint8_t KRWGetMTETag(uint64_t pointer) {
+    return (uint8_t)((pointer & KRW_MTE_TAG_MASK) >> KRW_MTE_TAG_SHIFT);
+}
+
+uint64_t KRWSetMTETag(uint64_t pointer, uint8_t tag) {
+    return (pointer & ~KRW_MTE_TAG_MASK) |
+           (((uint64_t)(tag & 0x0F)) << KRW_MTE_TAG_SHIFT);
+}
+
+uint64_t KRWPreserveMTETag(uint64_t destination, uint64_t source) {
+    // Copy the source pointer's logical tag into destination, leaving the
+    // rest of destination unchanged. Use this when reconstructing or
+    // canonicalizing a kernel pointer that must later be written back.
+    uint8_t tag = KRWGetMTETag(source);
+    return KRWSetMTETag(destination, tag);
+}
+
 NSString *KRWHex64(uint64_t value) {
     return [NSString stringWithFormat:@"0x%016llx", value];
 }
