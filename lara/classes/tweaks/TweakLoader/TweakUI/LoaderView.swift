@@ -46,7 +46,7 @@ private enum Sheet: Identifiable {
         if !session.host.isAvailable || session.hasUnappliedChanges || session.applied == nil {
             return .orange
         }
-        return .green
+        return .secondary
     }
 
     private var canApply: Bool {
@@ -59,12 +59,12 @@ private enum Sheet: Identifiable {
             return notice.map { "\($0) · \(base)" } ?? base
         }
         if session.hasUnappliedChanges {
-            return notice.map { "\($0) · Unapplied" } ?? "Unapplied · \(count) active"
+            return notice.map { "\($0) · Unapplied" } ?? "Unapplied · \(count) enabled"
         }
         if session.applied == nil {
-            return notice.map { "\($0) · Not applied" } ?? "Not applied · \(count) active"
+            return notice.map { "\($0) · Not applied" } ?? "Not applied · \(count) enabled"
         }
-        return notice.map { "\($0) · Applied · \(count) active" } ?? "Applied · \(count) active"
+        return notice ?? (count == 0 ? "No tweaks enabled" : "\(count) enabled · Unverified")
     }
 
     public var body: some View {
@@ -170,7 +170,7 @@ private enum Sheet: Identifiable {
                     Text(status)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .minimumScaleFactor(0.75)
                         .accessibilityIdentifier("status")
                 }
@@ -205,7 +205,7 @@ private enum Sheet: Identifiable {
                 Button {
                     perform {
                         try await session.reapply()
-                        notify("Reapplied")
+                        notify("Configuration resent")
                     }
                 } label: {
                     Label("Reapply", systemImage: "arrow.clockwise")
@@ -377,7 +377,7 @@ private enum Sheet: Identifiable {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.host.isAvailable ? session.host.name : "Offline · Preview only")
                                 .font(.headline)
-                            Text(session.hasUnappliedChanges ? "Unapplied draft changes" : session.applied != nil ? "Applied on host" : "Not yet applied")
+                            Text(session.hasUnappliedChanges ? "Unapplied draft changes" : session.applied != nil ? "Configuration sent. Individual effects are unverified." : "Not yet applied")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -437,7 +437,7 @@ private enum Sheet: Identifiable {
             let new = config.snapshot.activeIDs
             if let id = Set(old).symmetricDifference(new).first, abs(old.count - new.count) == 1,
                let entry = config.library.entries.first(where: { $0.id == id }) {
-                notify(entry.recipe.name + (entry.enabled ? " on" : " off"))
+                notify(entry.recipe.name + (entry.enabled ? " enabled in settings" : " disabled in settings"))
             } else if session.hasUnappliedChanges {
                 notify("Draft updated")
             }
@@ -470,7 +470,7 @@ private enum Sheet: Identifiable {
     private func finishSheet() {
         if shouldReapply {
             shouldReapply = false
-            perform { try await session.reapply(); notify("Reapplied") }
+            perform { try await session.reapply(); notify("Configuration resent") }
         }
         if let exporting { try? FileManager.default.removeItem(at: exporting.deletingLastPathComponent()) }
         exporting = nil
