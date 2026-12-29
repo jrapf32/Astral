@@ -1,0 +1,237 @@
+import SwiftUI
+import UIKit
+
+extension Palette {
+    var color: Color {
+        switch self {
+        case .lagoon: return Color(red: 0.04, green: 0.65, blue: 0.60)
+        case .violet: return .indigo
+        case .ember: return .orange
+        case .rose: return .pink
+        case .blue: return .blue
+        }
+    }
+    var wash: LinearGradient {
+        LinearGradient(colors: [color, color.mixShade, Color(red: 0.04, green: 0.06, blue: 0.15)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+private extension Color {
+    var mixShade: Color { self.opacity(0.65) }
+}
+
+enum Level: String, CaseIterable { case info = "Info", warning = "Warning", error = "Error" }
+struct Event: Identifiable {
+    let id = UUID()
+    let date = Date()
+    let text: String
+    let level: Level
+}
+
+@MainActor final class Studio: ObservableObject {
+    @Published var config: Preferences {
+        didSet {
+            if let data = try? JSONEncoder().encode(config) {
+                UserDefaults.standard.set(data, forKey: "studio.settings")
+            }
+        }
+    }
+    @Published var recent: [Screen] = []
+    @Published var events: [Event] = []
+    init() {
+        let defaults = UserDefaults.standard
+        let data = defaults.data(forKey: "studio.settings")
+        let restored = data.flatMap { try? Preferences.decode($0) }
+        config = restored ?? Preferences()
+        recent = Array((defaults.stringArray(forKey: "studio.recent") ?? []).compactMap(Screen.init(rawValue:)).prefix(5))
+        record("Lara opened")
+        if data != nil && restored == nil { record("Could not read previous settings", .warning) }
+    }
+    func record(_ text: String, _ level: Level = .info) {
+        events.insert(Event(text: text, level: level), at: 0)
+        if events.count > 200 { events.removeLast() }
+    }
+    func visit(_ screen: Screen) {
+        guard recent.first != screen else { return }
+        recent = [screen] + Array(recent.filter { $0 != screen }.prefix(4))
+        UserDefaults.standard.set(recent.map(\.rawValue), forKey: "studio.recent")
+        record("Opened " + screen.rawValue)
+    }
+    func feedback() {
+        guard config.feedback else { return }
+        let style: UIImpactFeedbackGenerator.FeedbackStyle = config.strength == "heavy" ? .heavy : config.strength == "medium" ? .medium : .light
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+    func pin(_ screen: Screen) {
+        config.toggle(screen)
+        if config.favoriteFeedback { feedback() }
+        record((config.pins.contains(screen) ? "Pinned " : "Unpinned ") + screen.rawValue)
+    }
+}
+
+enum Area: String, CaseIterable, Identifiable {
+    case home = "Home", customize = "Customize", library = "Library", files = "Files", settings = "Settings"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .home: return "house"
+        case .customize: return "slider.horizontal.3"
+        case .library: return "square.stack.3d.up"
+        case .files: return "folder"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+@main struct LaraUIApp: App {
+    @StateObject private var studio = Studio()
+    init() { LocalDiagnostics.register() }
+    var body: some Scene {
+        WindowGroup {
+            StudioRoot()
+                .environmentObject(studio)
+                .tint(studio.config.accent.color)
+                .preferredColorScheme(studio.config.mode == .system ? nil : studio.config.mode == .light ? .light : .dark)
+        }
+    }
+}
+
+struct StudioRoot: View {
+    @Environment(\.horizontalSizeClass) private var size
+    @State private var current = Area.home
+    var body: some View {
+        if size == .regular && UIDevice.current.userInterfaceIdiom == .pad {
+            NavigationSplitView {
+                List(Area.allCases, selection: Binding<Area?>(get: { current }, set: { current = $0 ?? .home })) { item in
+                    Label(item.rawValue, systemImage: item.symbol).tag(item)
+                }.navigationTitle("Lara")
+            } detail: {
+                AreaView(area: current).id(current)
+            }
+        } else {
+            TabView(selection: $current) {
+                ForEach(Area.allCases) { item in
+                    AreaView(area: item)
+                        .tabItem { Label(item.rawValue, systemImage: item.symbol) }
+                        .tag(item)
+                }
+            }
+        }
+    }
+}
+
+struct AreaView: View {
+    let area: Area
+    @EnvironmentObject private var studio: Studio
+    @State private var search = ""
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    List {
+                        let matches = Screen.matching(search)
+                        if matches.isEmpty { ContentUnavailableView.search(text: search) }
+                        ForEach(matches) { screen in StudioLink(screen: screen) }
+                    }
+                } else {
+                    switch area {
+                    case .home: Dashboard()
+                    case .files: LocalFiles()
+                    case .customize:
+                        List {
+                            ThemeStrip()
+                            pages("Home Screen", [.layout, .themes, .presets])
+                            pages("App", [.appearance, .icons, .haptics])
+                        }
+                    case .library:
+                        List {
+                            ThemeStrip()
+                            Pins()
+                            PresetRows()
+                            pages("Manage", [.backup])
+                        }
+                    case .settings:
+                        List {
+                            pages("Personalization", [.appearance, .icons, .haptics])
+                            pages("Data", [.backup, .log])
+                            pages("About", [.device, .diagnostics])
+                            Section {
+                                LabeledContent("Lara UI", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(area.rawValue)
+            .searchable(text: $search, prompt: "Search Lara settings")
+            .navigationDestination(for: Screen.self) { screen in
+                Group {
+                    switch screen {
+                    case .layout: LayoutEditor()
+                    case .themes: List { ThemeStrip(); StudioLink(screen: .layout) }
+                    case .presets: List { PresetRows(); StudioLink(screen: .layout) }
+                    case .device: DeviceInformationView()
+                    case .diagnostics: DiagnosticsSummary()
+                    case .log: List { EventRows() }
+                    case .appearance: StyleSettings()
+                    case .icons: IconSettings()
+                    case .haptics: FeedbackSettings()
+                    case .backup: BackupView()
+                    }
+                }
+                .navigationTitle(screen.rawValue)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { PinButton(screen: screen) }
+                }
+                .onAppear { studio.visit(screen) }
+            }
+        }
+        .modifier(BlackCanvas(oled: studio.config.mode == .oled))
+    }
+
+    private func pages(_ title: String, _ screens: [Screen]) -> some View {
+        Section(title) { ForEach(screens) { StudioLink(screen: $0) } }
+    }
+}
+
+struct BlackCanvas: ViewModifier {
+    let oled: Bool
+    func body(content: Content) -> some View {
+        content.scrollContentBackground(oled ? .hidden : .automatic)
+            .background(oled ? Color.black.ignoresSafeArea() : Color.clear.ignoresSafeArea())
+    }
+}
+
+struct StudioLink: View {
+    let screen: Screen
+    var body: some View {
+        NavigationLink(value: screen) { Label(screen.rawValue, systemImage: screen.symbol) }
+    }
+}
+
+struct PinButton: View {
+    @EnvironmentObject private var studio: Studio
+    let screen: Screen
+    var body: some View {
+        let pinned = studio.config.pins.contains(screen)
+        Button { studio.pin(screen) } label: {
+            Image(systemName: pinned ? "star.fill" : "star").symbolEffect(.bounce, value: pinned)
+        }
+        .accessibilityLabel(pinned ? "Remove from favorites" : "Add to favorites")
+    }
+}
+
+struct Pins: View {
+    @EnvironmentObject private var studio: Studio
+    var body: some View {
+        Section("Favorites") {
+            if studio.config.pins.isEmpty { Text("Tap the star on a settings page to pin it.").foregroundStyle(.secondary) }
+            ForEach(studio.config.pins) { page in
+                StudioLink(screen: page).swipeActions {
+                    Button("Unpin") { studio.pin(page) }.tint(.orange)
+                }
+            }
+        }
+    }
+}

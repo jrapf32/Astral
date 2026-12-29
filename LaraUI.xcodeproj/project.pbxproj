@@ -1,0 +1,247 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {
+};
+objectVersion = 56;
+objects = {
+000000000000000000000001 = {
+isa = "XCBuildConfiguration";
+name = "Debug";
+buildSettings = {
+IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+SDKROOT = "iphoneos";
+SWIFT_VERSION = "5.0";
+CLANG_ENABLE_MODULES = "YES";
+SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+};
+};
+000000000000000000000002 = {
+isa = "XCBuildConfiguration";
+name = "Release";
+buildSettings = {
+IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+SDKROOT = "iphoneos";
+SWIFT_VERSION = "5.0";
+CLANG_ENABLE_MODULES = "YES";
+SWIFT_OPTIMIZATION_LEVEL = "-O";
+};
+};
+000000000000000000000003 = {
+isa = "XCConfigurationList";
+buildConfigurations = ("000000000000000000000001", "000000000000000000000002");
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = "Release";
+};
+000000000000000000000004 = {
+isa = "XCBuildConfiguration";
+name = "Debug";
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = "app.lara.studio";
+PRODUCT_NAME = "LaraUI";
+MARKETING_VERSION = "1.0";
+CURRENT_PROJECT_VERSION = "1";
+GENERATE_INFOPLIST_FILE = "YES";
+INFOPLIST_KEY_CFBundleDisplayName = "Lara UI";
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
+INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
+ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = ("Midnight", "Monochrome");
+ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = "YES";
+CODE_SIGN_STYLE = "Automatic";
+TARGETED_DEVICE_FAMILY = "1,2";
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+};
+};
+000000000000000000000005 = {
+isa = "XCBuildConfiguration";
+name = "Release";
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = "app.lara.studio";
+PRODUCT_NAME = "LaraUI";
+MARKETING_VERSION = "1.0";
+CURRENT_PROJECT_VERSION = "1";
+GENERATE_INFOPLIST_FILE = "YES";
+INFOPLIST_KEY_CFBundleDisplayName = "Lara UI";
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
+INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
+ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = ("Midnight", "Monochrome");
+ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = "YES";
+CODE_SIGN_STYLE = "Automatic";
+TARGETED_DEVICE_FAMILY = "1,2";
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+SWIFT_OPTIMIZATION_LEVEL = "-O";
+};
+};
+000000000000000000000006 = {
+isa = "XCConfigurationList";
+buildConfigurations = ("000000000000000000000004", "000000000000000000000005");
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = "Release";
+};
+000000000000000000000007 = {
+isa = "PBXFileReference";
+explicitFileType = "wrapper.application";
+includeInIndex = 0;
+path = "LaraUI.app";
+sourceTree = "BUILT_PRODUCTS_DIR";
+};
+000000000000000000000008 = {
+isa = "PBXGroup";
+children = ("000000000000000000000007");
+name = "Products";
+sourceTree = "<group>";
+};
+000000000000000000000009 = {
+isa = "PBXFileReference";
+lastKnownFileType = "folder.assetcatalog";
+path = "Assets.xcassets";
+sourceTree = "<group>";
+};
+00000000000000000000000A = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000009";
+};
+00000000000000000000000B = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Dashboard.swift";
+sourceTree = "<group>";
+};
+00000000000000000000000C = {
+isa = "PBXBuildFile";
+fileRef = "00000000000000000000000B";
+};
+00000000000000000000000D = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Device.swift";
+sourceTree = "<group>";
+};
+00000000000000000000000E = {
+isa = "PBXBuildFile";
+fileRef = "00000000000000000000000D";
+};
+00000000000000000000000F = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Diagnostics.swift";
+sourceTree = "<group>";
+};
+000000000000000000000010 = {
+isa = "PBXBuildFile";
+fileRef = "00000000000000000000000F";
+};
+000000000000000000000011 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Documents.swift";
+sourceTree = "<group>";
+};
+000000000000000000000012 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000011";
+};
+000000000000000000000013 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "LaraUI.swift";
+sourceTree = "<group>";
+};
+000000000000000000000014 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000013";
+};
+000000000000000000000015 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Personalize.swift";
+sourceTree = "<group>";
+};
+000000000000000000000016 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000015";
+};
+000000000000000000000017 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Preferences.swift";
+sourceTree = "<group>";
+};
+000000000000000000000018 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000017";
+};
+000000000000000000000019 = {
+isa = "PBXFileReference";
+lastKnownFileType = "text.xml";
+path = "PrivacyInfo.xcprivacy";
+sourceTree = "<group>";
+};
+00000000000000000000001A = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000019";
+};
+00000000000000000000001B = {
+isa = "PBXGroup";
+children = ("000000000000000000000009", "00000000000000000000000B", "00000000000000000000000D", "00000000000000000000000F", "000000000000000000000011", "000000000000000000000013", "000000000000000000000015", "000000000000000000000017", "000000000000000000000019");
+path = "LaraUI";
+sourceTree = "<group>";
+};
+00000000000000000000001C = {
+isa = "PBXGroup";
+children = ("00000000000000000000001B", "000000000000000000000008");
+sourceTree = "<group>";
+};
+00000000000000000000001D = {
+isa = "PBXSourcesBuildPhase";
+buildActionMask = 2147483647;
+files = ("00000000000000000000000C", "00000000000000000000000E", "000000000000000000000010", "000000000000000000000012", "000000000000000000000014", "000000000000000000000016", "000000000000000000000018");
+runOnlyForDeploymentPostprocessing = 0;
+};
+00000000000000000000001E = {
+isa = "PBXFrameworksBuildPhase";
+buildActionMask = 2147483647;
+files = ();
+runOnlyForDeploymentPostprocessing = 0;
+};
+00000000000000000000001F = {
+isa = "PBXResourcesBuildPhase";
+buildActionMask = 2147483647;
+files = ("00000000000000000000000A", "00000000000000000000001A");
+runOnlyForDeploymentPostprocessing = 0;
+};
+000000000000000000000020 = {
+isa = "PBXNativeTarget";
+buildConfigurationList = "000000000000000000000006";
+buildPhases = ("00000000000000000000001D", "00000000000000000000001E", "00000000000000000000001F");
+buildRules = ();
+dependencies = ();
+name = "LaraUI";
+productName = "LaraUI";
+productReference = "000000000000000000000007";
+productType = "com.apple.product-type.application";
+};
+000000000000000000000021 = {
+isa = "PBXProject";
+attributes = {
+LastUpgradeCheck = "2600";
+};
+buildConfigurationList = "000000000000000000000003";
+compatibilityVersion = "Xcode 14.0";
+developmentRegion = "en";
+hasScannedForEncodings = 0;
+knownRegions = ("en", "Base");
+mainGroup = "00000000000000000000001C";
+productRefGroup = "000000000000000000000008";
+projectDirPath = "";
+projectRoot = "";
+targets = ("000000000000000000000020");
+};
+};
+rootObject = "000000000000000000000021";
+}

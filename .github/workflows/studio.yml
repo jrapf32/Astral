@@ -1,0 +1,26 @@
+name: Lara UI
+on:
+  push:
+    branches: [terminus-ios27-ui]
+    paths: ['LaraUI/**', 'LaraUI.xcodeproj/**', 'Tests/StudioChecks.swift', '.github/workflows/studio.yml']
+permissions:
+  contents: read
+jobs:
+  preferences:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          swiftc -parse-as-library LaraUI/Preferences.swift Tests/StudioChecks.swift -o "$RUNNER_TEMP/studio"
+          "$RUNNER_TEMP/studio"
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: xcodebuild -project LaraUI.xcodeproj -scheme LaraUI -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
