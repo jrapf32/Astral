@@ -435,6 +435,21 @@ static uint64_t gl_snapshot_for_view(uint64_t view,
         // icon; retry once with afterScreenUpdates:YES.
         snapshot = gl_safe_msg(view, "snapshotViewAfterScreenUpdates:", 1, 0, 0, 0);
     }
+    if (!r_is_objc_ptr(snapshot)) {
+        // Last-resort off-screen snapshot: render the icon image view's own
+        // layer snapshot to a UIImageView so the page is still captured.
+        uint64_t imageView = gl_safe_msg(view, "_iconImageView", 0, 0, 0, 0);
+        if (r_is_objc_ptr(imageView) && r_responds_main(imageView, "snapshot")) {
+            uint64_t image = r_msg2_main(imageView, "snapshot", 0, 0, 0, 0);
+            uint64_t cls = r_class("UIImageView");
+            if (r_is_objc_ptr(image) && r_is_objc_ptr(cls)) {
+                uint64_t obj = r_msg2(cls, "alloc", 0, 0, 0, 0);
+                uint64_t iv = r_is_objc_ptr(obj)
+                    ? r_msg2_main(obj, "initWithImage:", image, 0, 0, 0) : 0;
+                if (r_is_objc_ptr(iv)) snapshot = iv;
+            }
+        }
+    }
     if (!r_is_objc_ptr(snapshot)) return 0;
     gl_set_rect(snapshot, "setFrame:", frame);
     return snapshot;
@@ -473,6 +488,13 @@ static uint64_t gl_overlay_for_list_view(uint64_t listView, GL_CGRect *overlayFr
           gl_rect_valid(pageFrame)) ||
          (gl_get_rect(listView, "frame", &pageFrame) && gl_rect_valid(pageFrame)));
 
+    // Host the overlay on the page container so it scrolls with the page.
+    // Window-hosted overlays stayed on screen when swiping and made page 1
+    // icons appear over page 2.
+    if (havePageFrame) {
+        uint64_t overlay = gl_overlay_in_host(superview, pageFrame, overlayFrameOut);
+        if (r_is_objc_ptr(overlay)) return overlay;
+    }
     uint64_t window = gl_view_window(listView);
     GL_CGRect windowBounds;
     GL_CGRect overlayFrame;
@@ -486,10 +508,6 @@ static uint64_t gl_overlay_for_list_view(uint64_t listView, GL_CGRect *overlayFr
             uint64_t overlay = gl_overlay_in_host(window, clippedFrame, overlayFrameOut);
             if (r_is_objc_ptr(overlay)) return overlay;
         }
-    }
-    if (havePageFrame) {
-        uint64_t overlay = gl_overlay_in_host(superview, pageFrame, overlayFrameOut);
-        if (r_is_objc_ptr(overlay)) return overlay;
     }
 
     // Last resort: still create a local overlay inside the list view.
@@ -1332,7 +1350,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
             uint64_t snapshot = gl_snapshot_for_view(icon,
                                                      iconBounds,
                                                      iconInOverlay,
-                                                     false,
+                                                     true,
                                                      false);
             if (!r_is_objc_ptr(snapshot)) {
                 snapshotFails++;
@@ -1663,6 +1681,9 @@ static bool gl_build_group(uint64_t groups,
                            bool useIOS26Path)
 {
     (void)useIOS26Path;
+    if (gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock))
+        return true;
+    ch_logf("[GRAVITY] snapshot capture failed; using persistent keyframes\n");
     return gl_build_group_in_place(groups, listView, iconViewCls, config, isDock);
 }
 
