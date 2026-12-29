@@ -189,6 +189,8 @@ struct AreaView: View {
                     case .backup: BackupView()
                     case .run: RunPreview()
                     case .loader: LaraLoaderScreen()
+                        .environmentObject(studio)
+                        .tint(studio.config.accent.color)
                     case .darkboard: DarkBoardRealView()
                     case .passcode: PasscodeView()
                     case .tools: ExtraToolsPreview()
