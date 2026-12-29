@@ -500,3 +500,11 @@ struct PlainToggle: View {
         }
     }
 }
+
+
+public func screentime_disable(_ agent: Bool, _ usage: Bool, _ homed: Bool, _ family: Bool) -> Bool {
+    return false
+}
+public func screentime_enable() -> Bool {
+    return false
+}
