@@ -217,6 +217,7 @@ struct SpringBoardView: View {
                             print("Successfully applied tweak \"" + option.title + "\"")
                         } else {
                             print("Failed to apply tweak \"" + option.title + "\"!!!")
+                            failed = true
                         }
                     } else {
                         do {
@@ -224,6 +225,7 @@ struct SpringBoardView: View {
                             print("Successfully applied tweak \"" + option.title + "\"")
                         } catch {
                             print("Failed to apply tweak \"" + option.title + "\"!!!")
+                            failed = true
                             print(error.localizedDescription)
                         }
                     }
@@ -233,6 +235,7 @@ struct SpringBoardView: View {
                         print("Successfully applied tweak \"" + option.title + "\"")
                     } else {
                         print("Failed to apply tweak \"" + option.title + "\"!!!")
+                        failed = true
                     }
                 }
                 
