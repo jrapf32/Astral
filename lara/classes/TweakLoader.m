@@ -319,41 +319,25 @@ bool lara_icon_bounce(bool enabled, double lift) {
 bool lara_cylinder(bool enabled, double rotation, bool reverse) {
     if (enabled && !(rotation >= 30 && rotation <= 180)) return false;
     uint64_t key = r_cfstr("laraCylinder");
-    uint64_t path = enabled ? r_cfstr("transform") : 0;
-    // CALayer copies the animation. Build one per column for this visit.
-    // A constant, additive animation leaves the model transform used by
-    // Home scale intact. Removing just our key flattens the column.
-    NSMutableDictionary<NSNumber *, NSNumber *> *columns = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSNumber *> *invColumns = [NSMutableDictionary dictionary];
-    __block uint64_t invRemove = 0;
-    bool ok = key && (!enabled || path) &&
-        visitIcons(false, enabled, ^bool(uint64_t layer, unsigned index, double x) {
-            if (!enabled) {
-                if (!invRemove) invRemove = retainRemoveAnimation(layer, key);
-                return invRemove && r_invocation_invoke_main(invRemove, layer);
-            }
-            uint64_t inv = invColumns[@(x)].unsignedLongLongValue;
-            if (!inv) {
-                uint64_t animation = columns[@(x)].unsignedLongLongValue;
-                if (!animation) {
-                    animation = r_msg2_main(r_class("CABasicAnimation"), "new", 0, 0, 0, 0);
-                    if (!animation) return false;
-                    columns[@(x)] = @(animation);
-                    CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
-                    uint64_t value = r_msg2_main_raw(r_class("NSValue"), "valueWithCATransform3D:",
-                                                      &matrix, sizeof(matrix), NO_ARG, NO_ARG, NO_ARG);
-                    if (!value || !configureAnimation(animation, path, value, value, 1, 0, false)) return false;
-                }
-                inv = retainAddAnimation(layer, animation, key);
-                if (!inv) return false;
-                invColumns[@(x)] = @(inv);
-            }
-            return r_invocation_invoke_main(inv, layer);
-        });
-    for (NSNumber *inv in invColumns.allValues) r_release(inv.unsignedLongLongValue);
-    for (NSNumber *animation in columns.allValues) r_release(animation.unsignedLongLongValue);
-    r_release(invRemove);
-    r_release(path);
+    CATransform3D identity = {0};
+    identity.m11 = 1.0; identity.m22 = 1.0; identity.m33 = 1.0; identity.m44 = 1.0;
+    // Apply the cylinder matrix directly to the icon view's layer model
+    // transform. The previous constant additive CABasicAnimation (from == to)
+    // had no visible effect on iOS 27; a model transform also survives page
+    // layout passes and icon view reuse.
+    bool ok = key && visitIcons(false, enabled, ^bool(uint64_t layer, unsigned index, double x) {
+        if (r_responds_main(layer, "removeAnimationForKey:"))
+            r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);
+        if (!enabled) {
+            r_msg2_main_raw(layer, "setTransform:", &identity, sizeof(identity),
+                            NULL, 0, NULL, 0, NULL, 0);
+            return r_last_main_ok();
+        }
+        CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
+        r_msg2_main_raw(layer, "setTransform:", &matrix, sizeof(matrix),
+                        NULL, 0, NULL, 0, NULL, 0);
+        return r_last_main_ok();
+    });
     r_release(key);
     return ok;
 }
