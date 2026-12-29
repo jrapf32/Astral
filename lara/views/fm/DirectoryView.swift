@@ -121,6 +121,7 @@ struct santanderdirview: View {
     @State private var shownewfolder = false
     @State private var shownewfile = false
     @State private var showvfsinfo = false
+    @State private var showlargefiles = false
 
     init(item: santanderitem, readsbx: Bool, writevfs: Bool) {
         self.item = item
@@ -306,6 +307,12 @@ struct santanderdirview: View {
                     }
 
                     Button {
+                        showlargefiles = true
+                    } label: {
+                        Label("Find Large Files", systemImage: "chart.bar.doc.horizontal")
+                    }
+
+                    Button {
                         nav.go(santanderitem(path: "/", isdir: true))
                     } label: {
                         Label("Go to Root", systemImage: "externaldrive")
@@ -392,6 +399,19 @@ struct santanderdirview: View {
             santandernewfilesheet(itemname: item.name) { name, text in
                 newfile(name: name, text: text)
             }
+        }
+        .sheet(isPresented: $showlargefiles) {
+            santanderlargefilesview(
+                rootPath: item.path,
+                readsbx: readsbx,
+                onOpen: { entry in
+                    nav.stack.append(entry)
+                },
+                onReveal: { entry in
+                    let parent = (entry.path as NSString).deletingLastPathComponent
+                    nav.go(santanderitem(path: parent.isEmpty ? "/" : parent, isdir: true))
+                }
+            )
         }
     }
 
