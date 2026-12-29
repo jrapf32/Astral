@@ -991,7 +991,21 @@ struct santanderlargefilesview: View {
 
     private func snapshotlines() -> [String] {
         var out: [String] = []
-        for path in ["/", "/private/var"] {
+        var paths: [String] = ["/"]
+        var mnt: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo(&mnt, MNT_NOWAIT)
+        if count > 0, let mnt {
+            for i in 0..<Int(count) {
+                var fs = mnt[i]
+                let type = laraCString(&fs.f_fstypename)
+                guard type == "apfs" else { continue }
+                let on = laraCString(&fs.f_mntonname)
+                if !on.isEmpty && !paths.contains(on) {
+                    paths.append(on)
+                }
+            }
+        }
+        for path in paths {
             guard FileManager.default.fileExists(atPath: path) else { continue }
             let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY)
             guard fd >= 0 else {
@@ -1088,6 +1102,7 @@ struct santanderlargefilesview: View {
         lines.append("Scan")
         lines.append("----")
         lines.append("Mode: \(model.scanMode)")
+        lines.append("VFS ready at report time: \(laramgr.shared.vfsready ? "yes" : "no")")
         lines.append("Requested path: \(model.requestedRoot)")
         lines.append("Resolved path: \(model.resolvedRoot)")
         lines.append("Recursive: yes")
