@@ -148,7 +148,7 @@ private final class LogCopy: ObservableObject {
             self.job = nil
             if let result {
                 UIPasteboard.general.string = result
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Haptic.shared.feedback(.copyLogs)
             }
         }
     }

@@ -20,6 +20,7 @@ struct TweaksView: View {
         var updated = favorites
         updated.toggle(page)
         savedFavorites = updated.stored
+        Haptic.shared.feedback(.favorites)
     }
     
     var body: some View {

@@ -218,6 +218,11 @@ struct SettingsView: View {
                                 if kaenabled { toggleka() }
                             }
                         }
+                    NavigationLink {
+                        HapticSettingsView()
+                    } label: {
+                        Label("Haptics", systemImage: "waveform")
+                    }
                     NavigationLink("Local Diagnostics") { DiagnosticsSummary() }
                     Toggle("Disable Log Dividers", isOn: $loggerNoBS)
                     Picker("Logs Display", selection: $selectedlogdisplaymode) {

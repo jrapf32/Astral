@@ -77,7 +77,7 @@ struct AppearanceWorkbench: View {
             draft = state.preview
             presets = state.presets.filter { !$0.key.isEmpty && $0.key.count <= 32 && $0.value.valid }
         }
-        .onChange(of: draft) { _ in persist() }
+        .onChange(of: draft) { _ in _ = persist() }
     }
 
     private struct Storage: Codable {
@@ -100,15 +100,22 @@ struct AppearanceWorkbench: View {
         }
         presets[title] = draft
         name = ""
-        message = "Preview saved."
-        persist()
+        if persist() {
+            message = "Preview saved."
+            Haptic.shared.feedback(.presets)
+        }
     }
 
-    private func persist() {
-        guard loaded, draft.valid else { return }
+    @discardableResult
+    private func persist() -> Bool {
+        guard loaded, draft.valid else { return false }
         do {
             saved = try JSONEncoder().encode(Storage(preview: draft, presets: presets))
-        } catch { message = "Could not save the preview." }
+            return true
+        } catch {
+            message = "Could not save the preview."
+            return false
+        }
     }
 
     private var mockup: some View {

@@ -3,15 +3,29 @@ on:
   push:
     branches: [terminus-ios27-copy]
     paths:
+      - lara/views/app/settings/HapticSettingsView.swift
+      - lara/PartyUI/App/Functions/Hapticinator.swift
       - lara/classes/Logger.swift
       - lara/views/app/LogsView.swift
       - lara/views/app/settings/LocalDiagnostics.swift
+      - Tests/HapticPreferencesTests.swift
       - Tests/LoggerRegression.swift
       - Tests/run-logger.sh
       - .github/workflows/logger-regression.yml
 permissions:
   contents: read
 jobs:
+  haptics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check haptic preference combinations
+        run: |
+          swiftc -parse-as-library lara/PartyUI/App/Functions/Hapticinator.swift Tests/HapticPreferencesTests.swift -o "$RUNNER_TEMP/haptic-tests"
+          "$RUNNER_TEMP/haptic-tests"
   logger:
     runs-on: macos-latest
     timeout-minutes: 6
@@ -37,4 +51,5 @@ jobs:
           fi
           xcrun swiftc -swift-version 5 -typecheck -sdk "$sdk" -target arm64-apple-ios16.0 \
             "${flags[@]}" lara/classes/Logger.swift lara/views/app/LogsView.swift \
+            lara/PartyUI/App/Functions/Hapticinator.swift lara/views/app/settings/HapticSettingsView.swift \
             lara/views/app/settings/LocalDiagnostics.swift
