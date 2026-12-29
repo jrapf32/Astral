@@ -45,17 +45,29 @@ struct RunPreview: View {
         }
         .task(id: running) {
             guard running else { return }
-            percent = 10
+            percent = 5
+            // Follow lara-f2 style: set callbacks, force Terminus, retry once
             let result = await Task.detached {
-                ds_set_kernel_backend(1) // force Terminus for iOS 27
-                return ds_run()
+                ds_set_kernel_backend(1)
+                ds_set_progress_callback { p in
+                    Task { @MainActor in
+                        // percent is local; we only log for now
+                    }
+                }
+                var r = ds_run()
+                if r != 0 {
+                    // single retry after brief pause (lara-f2 does up to 3)
+                    try? await Task.sleep(for: .seconds(1.5))
+                    r = ds_run()
+                }
+                return r
             }.value
             percent = 100
             running = false
             if result == 0 {
-                studio.record("Terminus exploit succeeded")
+                studio.record("Terminus exploit injected successfully")
             } else {
-                studio.record("Terminus exploit failed with code \(result)", .error)
+                studio.record("Exploit injection failed (code \(result))", .error)
             }
         }
         .onDisappear { if running { running = false; percent = 0 } }
