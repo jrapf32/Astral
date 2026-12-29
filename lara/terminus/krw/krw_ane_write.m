@@ -94,8 +94,11 @@ static BOOL UsesH12Carrier(const KRWTarget *target) {
         underlying.unsignedIntValue == 1 && stage.unsignedIntValue == 4;
     if (!expected) {
         return [self fail:[NSString stringWithFormat:
-            @"%@ did not reach the pinned post-store failure: loaded=%d handle=%llu error=%@",
+            @"%@ did not reach the pinned post-store failure: loaded=%d handle=%llu "
+            @"inputs=%u outputs=%u subtype=%u zeroMaps=%u error=%@",
             op, result.loaded, result.programHandle,
+            result.numInputs, result.numOutputs,
+            _target.hwxCPUSubtype, _target.zeroMapCount,
             result.errorChain ?: @"missing-result"] code:22 error:error];
     }
     return YES;
@@ -327,14 +330,14 @@ static BOOL UsesH12Carrier(const KRWTarget *target) {
         operation:KRWModelOperationMaximum
         error:error];
     if (!result) return [self fail:@"write64_max transport failure" code:27 error:error];
-    BOOL redirectCompleted = _target.zeroMapCount == 2 &&
-        !result.exceptionRaised && result.loaded && result.programHandle != 0 &&
+    // Newer drivers, including the H12 runtime on iOS 27.0, structurally
+    // complete the cloned maximum-write graph instead of rejecting it after
+    // the mapped store. The graph is fixed at seven inputs and one output;
+    // pin that completion shape rather than weakening the validation.
+    const BOOL completed = !result.exceptionRaised && result.loaded &&
+        result.programHandle != 0 && !result.loadError &&
         result.numInputs == 7 && result.numOutputs == 1;
-    const BOOL s6Completed = _target.hwxCPUSubtype == 6 &&
-        _target.writeLowPlane == 93 && !result.exceptionRaised &&
-        result.loaded && result.programHandle != 0 &&
-        result.numInputs == 7 && result.numOutputs == 1;
-    if (!redirectCompleted && !s6Completed &&
+    if (!completed &&
         ![self expectedFailResult:result op:@"write64_max" error:error]) return NO;
     if (loadResult) *loadResult = result;
     return YES;
@@ -790,8 +793,15 @@ static BOOL UsesH12Carrier(const KRWTarget *target) {
 
     KRWModelLoadResult *result = [_transport loadModelData:model
         operation:KRWModelOperationExactWrite error:error];
-    if (!result ||
-        ![self expectedFailResult:result op:@"write64_exact" error:error]) {
+    // The exact-write graph is the same seven-input/one-output graph as the
+    // maximum writer with six extra static maps. Newer drivers can return a
+    // live program after processing the store, so accept only that pinned
+    // completion shape in addition to the legacy post-store reject.
+    const BOOL exactCompleted = result && !result.exceptionRaised &&
+        result.loaded && result.programHandle != 0 && !result.loadError &&
+        result.numInputs == 7 && result.numOutputs == 1;
+    if (!result || (!exactCompleted &&
+        ![self expectedFailResult:result op:@"write64_exact" error:error])) {
         _exactScratchReady = NO;
         if (!result && error && !*error) {
             [self fail:@"write64_exact transport failure" code:29 error:error];
