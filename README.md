@@ -33,7 +33,6 @@ These branches are under development. Features vary by branch, device, and iOS b
 ² iOS 27.x uses the Terminus ANE kernel read/write backend instead of DarkSword. It requires the exact kernelcache for the running device/build (downloaded and cached automatically) and a compatible ANE layout. Terminus derives addresses and carrier geometry at runtime rather than using a fixed device-profile table. Upstream-validated pairs include iPhone 11 / 11 Pro / 11 Pro Max, iPhone SE (2nd generation), iPad mini (A17 Pro), iPhone 18 Pro and iPhone Duo; unsupported or ambiguous layouts fail cleanly at init.
 
 Important Notes:
-- Compatibility varies by device and iOS build. Some tweaks may be unavailable even when the app runs successfully.
 - YMMV on M-series CPUs. If you are on an M-series device, try going to lara settings, selecting `Modify Offsets`, and setting `t1sz_boot` to `0x11`.
 - Issues involving lara not working on either unsupported or *technically* supported versions will be closed immediately.
 
