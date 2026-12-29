@@ -6,9 +6,9 @@
 
 static NSString *const KRWTransportErrorDomain = @"com.0xjohnny.krw.transport";
 static const NSUInteger KRWLoadRetryLimit = 5;
-static const NSUInteger KRWPendingUnloadHighWater = 1; // reduced to limit ANE DataVault accumulation
+static const NSUInteger KRWPendingUnloadHighWater = 8; // keep models alive long enough for the ANE driver
 static const useconds_t KRWLoadRetryDelayUS = 400 * 1000;
-static const int64_t KRWUnloadDelayNS = 200 * NSEC_PER_MSEC; // faster unload to reduce cache bloat
+static const int64_t KRWUnloadDelayNS = 3 * NSEC_PER_SEC; // give AppleH16ANEInterface time to finish
 static const NSTimeInterval KRWLoadAdmissionTimeout = 30.0;
 static const NSTimeInterval KRWCloneLoadTimeout = 60.0;
 /*
@@ -632,7 +632,7 @@ static BOOL KRWDirectLoadClonedModel(
         return nil;
     }
     // Reuse a small package slot so clone packages do not accumulate.
-    static const NSUInteger kCloneReusePool = 2;
+    static const NSUInteger kCloneReusePool = 8;
     NSUInteger sequence = ++_sequence;
     NSUInteger slot = sequence % kCloneReusePool;
     NSString *uuid = [NSString stringWithFormat:@"reuse-%lu", (unsigned long)slot];
@@ -884,7 +884,7 @@ static BOOL KRWDirectLoadClonedModel(
 
             // Reuse a small fixed pool of model files and keys to limit
             // unique .hwx entries that accumulate in the ANE DataVault.
-            static const NSUInteger kReusePool = 4;
+            static const NSUInteger kReusePool = 16;
             NSUInteger slot = _sequence % kReusePool;
             ++_sequence;
             NSString *filename = [NSString stringWithFormat:
