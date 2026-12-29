@@ -349,3 +349,12 @@ public class VarCleanBridge {
         return false
     }
 }
+
+
+public enum logsdisplaymode: String {
+    case toolbar, sheet
+}
+public class Haptic {
+    public static let shared = Haptic()
+    public func feedback(_ style: Any) {}
+}
