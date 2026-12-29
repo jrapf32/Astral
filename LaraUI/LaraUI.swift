@@ -346,6 +346,13 @@ public var sbProc: SBProcStub? = SBProcStub()
         return (false, "Not implemented in UI build", "Not implemented in UI build")
     }
 
+    public func lara_overwritefile(target: String, source: String) -> (ok: Bool, error: String?, message: String?) {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: source)) else {
+            return (false, "Could not read source file", "Could not read source file")
+        }
+        return lara_overwritefile(target: target, data: data)
+    }
+
     public func vfsoverwritefromlocalpath(_ src: String, _ dst: String) -> (ok: Bool, error: String?) {
         return (false, "Not implemented in UI build")
     }
