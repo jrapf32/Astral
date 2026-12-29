@@ -17,8 +17,6 @@ private enum Sheet: Identifiable {
     @State private var error: String?
     @State private var notice: String?
     @State private var busy = false
-    @State private var libraryQuery = ""
-    @AppStorage("lara.library.changedOnly") private var changedOnly = false
     @State private var themes = false
     @State private var expanded = false
     @State private var opened: String?
@@ -71,25 +69,34 @@ private enum Sheet: Identifiable {
         GeometryReader { proxy in
             let wide = proxy.size.width > 690 || proxy.size.width > proxy.size.height
             VStack(spacing: 0) {
+                // Cleaner header that matches new UI
                 header
-                    .padding(.horizontal, wide ? 24 : 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, wide ? 20 : 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
+                    .background(.ultraThinMaterial)
                     .zIndex(1)
 
                 if wide {
-                    HStack(alignment: .top, spacing: 20) {
+                    HStack(alignment: .top, spacing: 16) {
                         preview
-                            .frame(width: proxy.size.width * 0.43)
-                            .frame(maxHeight: 330)
+                            .frame(width: proxy.size.width * 0.42)
+                            .frame(maxHeight: 360)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.12)))
                         library
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
                 } else {
+                    // Keep the picture prominent
                     preview
-                        .frame(height: proxy.size.height > 640 ? 236 : 180)
+                        .frame(height: proxy.size.height > 700 ? 260 : 200)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(.white.opacity(0.15)))
                     library
                 }
             }
@@ -160,9 +167,9 @@ private enum Sheet: Identifiable {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Tweak Loader")
-                    .font(.title2.bold())
+                    .font(.title3.weight(.semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.85)
                 HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor)
@@ -310,27 +317,7 @@ private enum Sheet: Identifiable {
                         SnowBoardPanel(config: config, change: edit, choose: choose, export: export, browse: { sheet = .icons })
                     } else {
                         Section {
-                            HStack {
-                                TextField("Search by name", text: $libraryQuery)
-                                    .autocorrectionDisabled()
-                                Button("Reset filters") {
-                                    libraryQuery = ""
-                                    changedOnly = false
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(!changedOnly && libraryQuery.isEmpty)
-                            }
-                            Toggle("Unsaved changes only", isOn: $changedOnly)
-                            let saved = savedConfig.library.entries
-                            let query = libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let visible = config.library.entries.filter { item in
-                                let matches = query.isEmpty || item.recipe.name.localizedCaseInsensitiveContains(query)
-                                return matches && (!changedOnly || saved.first(where: { $0.id == item.id }) != item)
-                            }
-                            if visible.isEmpty {
-                                Text("No matching tweaks").foregroundStyle(.secondary)
-                            }
-                            ForEach(visible) { entry in
+                            ForEach(config.library.entries) { entry in
                                 let savedEntry = savedConfig.library.entries.first { $0.id == entry.id }
                                 let isDraftChanged = savedEntry != entry
                                 TweakRow(
