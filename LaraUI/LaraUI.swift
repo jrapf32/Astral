@@ -353,7 +353,8 @@ public var sbProc: SBProcStub? = SBProcStub()
     public var monofontpath = ""
     public var italicfontpath = ""
     public var ytProc: SBProcStub? = nil
-    public var PPHelper: Any? = nil
+    // Pocket Poster is unavailable in this UI compatibility layer.
+    public func PPHelper() -> Bool { false }
 }
 
 
@@ -378,5 +379,66 @@ public enum logsdisplaymode: String {
 }
 public class Haptic {
     public static let shared = Haptic()
-    public func feedback(_ style: Any) {}
+    public enum Style { case favorites, presets }
+    public func feedback(_ style: Style) {}
+}
+
+
+// Keep the UI's version filters active in all configurations.
+let weonadebugbuild_pjbweouttahereexclamationmark = false
+
+struct HeaderDropdown: View {
+    let text: String
+    let icon: String
+    @Binding var isExpanded: Bool
+    let useItemCount: Bool
+    let itemCount: Int
+
+    var body: some View {
+        Button {
+            withAnimation { isExpanded.toggle() }
+        } label: {
+            HStack {
+                Label(text, systemImage: icon)
+                Spacer()
+                if useItemCount { Text(String(itemCount)).monospacedDigit() }
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+    }
+}
+
+struct PlainToggle: View {
+    enum InfoType { case warning }
+
+    let text: String
+    let icon: String
+    var minSupportedVersion: Double = 0
+    var infoType: InfoType? = nil
+    var infoMessage: String? = nil
+    @Binding var isOn: Bool
+
+    private var supported: Bool {
+        let major = Int(minSupportedVersion)
+        let minor = Int(((minSupportedVersion - Double(major)) * 10).rounded())
+        return ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $isOn) { Label(text, systemImage: icon) }
+                .disabled(!supported)
+            if let infoMessage {
+                Label(infoMessage, systemImage: infoType == .warning ? "exclamationmark.triangle" : "info.circle")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 }
