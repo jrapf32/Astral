@@ -7,6 +7,12 @@
 
 import SwiftUI
 
+struct StringError: Error, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+    init(_ message: String) { self.message = message }
+}
+
 class SpringboardColorManager {
     enum SpringboardType: CaseIterable {
         case dock
@@ -118,16 +124,16 @@ class SpringboardColorManager {
                     let result = laramgr.shared.lara_overwritefile(target: "\(fileFolders[forType]!)\(file)\(fileExt[forType]!)", data: replacementFile)
                     
                     if result.ok {
-                        throw "successfully reverted files"
+                        throw StringError("successfully reverted files")
                     } else {
-                        throw "failed to overwrite with replacement file!"
+                        throw StringError("failed to overwrite with replacement file!")
                     }
                 } else {
-                    throw "No file resource was found!"
+                    throw StringError("No file resource was found!")
                 }
             }
         } else {
-            throw "File type doesn't exist in table???"
+            throw StringError("File type doesn't exist in table???")
         }
     }
     
@@ -206,15 +212,15 @@ class SpringboardColorManager {
                             }
                         } catch {
                             print(error.localizedDescription)
-                            throw error.localizedDescription
+                            throw StringError(error.localizedDescription)
                         }
                     }
                 } catch {
-                    throw error.localizedDescription
+                    throw StringError(error.localizedDescription)
                 }
             }
         } else {
-            throw "Could not find the background files directory!"
+            throw StringError("Could not find the background files directory!")
         }
     }
     
@@ -258,11 +264,11 @@ class SpringboardColorManager {
                             }
                         } else {
                             print("NOT CORRECT SIZE")
-                            throw "Not the correct file size for item \(file+fileExt[forType]!)!"
+                            throw StringError("Not the correct file size for item \(file+fileExt[forType]!)!")
                         }
                     } catch {
                         print(error.localizedDescription)
-                        throw error.localizedDescription
+                        throw StringError(error.localizedDescription)
                     }
                 }
                 return
@@ -286,12 +292,12 @@ class SpringboardColorManager {
                         try newData.write(to: bgDir!.appendingPathComponent(file+fileExt[forType]!))
                     }
                 } else {
-                    throw "Backup url could not be found!"
+                    throw StringError("Backup url could not be found!")
                 }
             }
             return
         } else {
-            throw "Could not find the background files directory!"
+            throw StringError("Could not find the background files directory!")
         }
     }
     
@@ -303,7 +309,7 @@ class SpringboardColorManager {
                 try FileManager.default.removeItem(at: path)
             }
         } else {
-            throw "Could not find the background files directory!"
+            throw StringError("Could not find the background files directory!")
         }
     }
     
@@ -320,15 +326,15 @@ class SpringboardColorManager {
                         newData = try Data(contentsOf: bgDir!.appendingPathComponent(file + fileExt[forType]!))
                     }
                     if newData == nil {
-                        throw "No color files found!"
+                        throw StringError("No color files found!")
                     }
                     // overwrite file
                     let result = laramgr.shared.lara_overwritefile(target: "\(fileFolders[forType]!)\(file)\(fileExt[forType]!)", data: newData!)
                     
                     if result.ok {
-                        throw "successfully reverted files"
+                        throw StringError("successfully reverted files")
                     } else {
-                        throw "failed to overwrite with replacement file!"
+                        throw StringError("failed to overwrite with replacement file!")
                     }
                 } catch {
                     print(error.localizedDescription)
@@ -362,10 +368,10 @@ class ColorSwapManager {
             if newData.count == plistData.count {
                 return newData
             } else {
-                throw "File size does not match!!!\nNew: \(newData.count)\nOld: \(plistData.count)"
+                throw StringError("File size does not match!!!\nNew: \(newData.count)\nOld: \(plistData.count)")
             }
         } else {
-            throw "Error serializing original plist data!"
+            throw StringError("Error serializing original plist data!")
         }
     }
     
@@ -426,7 +432,7 @@ class ColorSwapManager {
 func addEmptyData(matchingSize: Int, to plist: [String: Any]) throws -> Data {
     var newPlist = plist
     // create the new data
-    guard var newData = try? PropertyListSerialization.data(fromPropertyList: newPlist, format: .binary, options: 0) else { throw "Unable to get data" }
+    guard var newData = try? PropertyListSerialization.data(fromPropertyList: newPlist, format: .binary, options: 0) else { throw StringError("Unable to get data") }
     // add data if too small
     // while loop to make data match because recursive function didn't work
     // very slow, will hopefully improve
