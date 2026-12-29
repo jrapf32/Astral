@@ -7,15 +7,15 @@
 
 We’re [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234), the developers behind this fork of [rooootdev’s LARA](https://github.com/rooootdev/lara). LARA Terminus uses **DarkSword** on supported earlier versions of iOS and **Terminus** on supported iOS 27 builds.
 
-We’re redesigning the app so you can find a tweak, preview changes, and see what your device supports.
+Follow [main1](https://github.com/jrapf32/lara-terminus/tree/main1) for the current app. We’re developing a future redesign separately in [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui).
 
 ## What we’re working on
 
 | Branch | Current focus |
 | --- | --- |
-| [terminus-ios27](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27) · default | Improving stability on iOS 27, reducing storage used by temporary files, and adding diagnostics to help explain failures. |
-| [main1](https://github.com/jrapf32/lara-terminus/tree/main1) | Bringing together appearance search, icon themes, DarkBoard, Liquid Glass controls, passcode styling, and file transfers over FTP. We’re also testing effects like Snow and Gravity Lite on iPhone. |
-| [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui) | Rebuilding the interface in SwiftUI with a device dashboard, tweak previews, a file browser, and appearance preferences. |
+| [main1](https://github.com/jrapf32/lara-terminus/tree/main1) · **Main development (default)** | Bringing together appearance search, icon themes, DarkBoard, Liquid Glass controls, passcode styling, and file transfers over FTP. We’re also testing effects like Snow and Gravity Lite on iPhone. |
+| [terminus-ios27](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27) | Improving stability on iOS 27, reducing storage used by temporary files, and adding diagnostics to help explain failures. |
+| [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui) · **Future app redesign** | Rebuilding the interface in SwiftUI with a device dashboard, tweak previews, a file browser, and appearance preferences. |
 
 These branches are under development. Features vary by branch, device, and iOS build. On some devices a tweak can show **Applied** without a visible change. We’re tracking that behavior alongside Gravity Lite issues on iPhone.
 
