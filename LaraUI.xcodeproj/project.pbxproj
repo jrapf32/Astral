@@ -1000,6 +1000,7 @@ CODE_SIGN_ENTITLEMENTS = "Config/lara.entitlements";
 HEADER_SEARCH_PATHS = (
     "$(SRCROOT)/lara/filza",
 				"$(SRCROOT)/lara/headers",
+				"$(SRCROOT)/lara/classes",
     "$(SRCROOT)/lara/kexploit",
     "$(SRCROOT)/lara/kexploit/TaskRop",
     "$(SRCROOT)/lara/kexploit/pe",
@@ -1023,6 +1024,7 @@ CODE_SIGN_ENTITLEMENTS = "Config/lara.entitlements";
 HEADER_SEARCH_PATHS = (
     "$(SRCROOT)/lara/filza",
 				"$(SRCROOT)/lara/headers",
+				"$(SRCROOT)/lara/classes",
     "$(SRCROOT)/lara/kexploit",
     "$(SRCROOT)/lara/kexploit/TaskRop",
     "$(SRCROOT)/lara/kexploit/pe",

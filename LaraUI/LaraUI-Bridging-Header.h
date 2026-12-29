@@ -19,9 +19,9 @@
 #import "persistence.h"
 #import "ota.h"
 #import "screentime.h"
-#import "classes/cyanide_home/CHome.h"
-#import "classes/TweakLoader.h"
-#import "classes/cyanide_status/snowboardlite.h"
+#import "cyanide_home/CHome.h"
+#import "TweakLoader.h"
+#import "cyanide_status/snowboardlite.h"
 
 // FilzaJailed27 backend
 #import "sandbox_escape.h"
