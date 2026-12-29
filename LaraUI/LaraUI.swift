@@ -306,7 +306,10 @@ public class laramgr: ObservableObject {
     @Published public var rcready = false
     public var rcrunning = false
     public var eu = false
-    public var sbProc: Any? = nil
+    public class SBProcStub {
+    public var isBroken = false
+}
+public var sbProc: SBProcStub? = SBProcStub()
     public var eligibilitystate: [String: Any] = [:]
 
     public func respring() {}
