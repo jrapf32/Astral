@@ -309,7 +309,7 @@ struct santanderdirview: View {
                     Button {
                         showlargefiles = true
                     } label: {
-                        Label("Find Large Files", systemImage: "chart.bar.doc.horizontal")
+                        Label("Find Large Files & Folders", systemImage: "chart.bar.doc.horizontal")
                     }
 
                     Button {

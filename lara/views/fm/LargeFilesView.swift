@@ -9,6 +9,13 @@ import Combine
 struct santanderlargefile: Identifiable, Hashable {
     let path: String
     let size: Int64
+    let isdir: Bool
+
+    init(path: String, size: Int64, isdir: Bool = false) {
+        self.path = path
+        self.size = size
+        self.isdir = isdir
+    }
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
@@ -16,7 +23,7 @@ struct santanderlargefile: Identifiable, Hashable {
         let dir = (path as NSString).deletingLastPathComponent
         return dir.isEmpty ? "/" : dir
     }
-    var item: santanderitem { santanderitem(path: path, isdir: false) }
+    var item: santanderitem { santanderitem(path: path, isdir: isdir) }
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
@@ -25,6 +32,14 @@ struct santanderlargefile: Identifiable, Hashable {
 enum santanderLargeFileScope: String, CaseIterable, Identifiable {
     case folder = "Current Folder"
     case root = "Entire Device"
+
+    var id: String { rawValue }
+}
+
+enum santanderLargeItemKind: String, CaseIterable, Identifiable {
+    case files = "Files"
+    case folders = "Folders"
+    case both = "Files & Folders"
 
     var id: String { rawValue }
 }
@@ -68,7 +83,7 @@ final class santanderlargefilemodel: ObservableObject {
         stateLock.unlock()
     }
 
-    func scan(root: String, minSize: Int64, includeHidden: Bool, readsbx: Bool) {
+    func scan(root: String, minSize: Int64, includeHidden: Bool, readsbx: Bool, kind: santanderLargeItemKind) {
         let token: Int
         stateLock.lock()
         scanToken += 1
@@ -93,6 +108,7 @@ final class santanderlargefilemodel: ObservableObject {
                 minSize: minSize,
                 includeHidden: includeHidden,
                 readsbx: readsbx,
+                kind: kind,
                 isCancelled: { self.iscancelled(token: token) },
                 progress: { scanned, skipped, current, files in
                     self.publish(token: token, scanned: scanned, skipped: skipped, current: current, files: files)
@@ -151,6 +167,7 @@ extension santanderfs {
         minSize: Int64,
         includeHidden: Bool,
         readsbx: Bool,
+        kind: santanderLargeItemKind,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
@@ -159,6 +176,7 @@ extension santanderfs {
                 root: root,
                 minSize: minSize,
                 includeHidden: includeHidden,
+                kind: kind,
                 isCancelled: isCancelled,
                 progress: progress
             )
@@ -167,15 +185,53 @@ extension santanderfs {
             root: root,
             minSize: minSize,
             includeHidden: includeHidden,
+            kind: kind,
             isCancelled: isCancelled,
             progress: progress
         )
+    }
+
+    private static func normalizelargescanroot(_ root: String) -> String {
+        var out = root
+        while out.count > 1 && out.hasSuffix("/") {
+            out.removeLast()
+        }
+        return out.isEmpty ? "/" : out
+    }
+
+    private static func largeitems(
+        files: [santanderlargefile],
+        dirtotals: [String: Int64],
+        minSize: Int64,
+        kind: santanderLargeItemKind
+    ) -> [santanderlargefile] {
+        var items: [santanderlargefile] = []
+        if kind == .files || kind == .both {
+            items.append(contentsOf: files)
+        }
+        if kind == .folders || kind == .both {
+            for (path, size) in dirtotals where size >= minSize {
+                items.append(santanderlargefile(path: path, size: size, isdir: true))
+            }
+        }
+        return items.sorted { $0.size > $1.size }
+    }
+
+    private static func adddirtotals(path: String, size: Int64, root: String, dirtotals: inout [String: Int64]) {
+        var dir = (path as NSString).deletingLastPathComponent
+        while !dir.isEmpty && dir != root {
+            dirtotals[dir, default: 0] += size
+            let parent = (dir as NSString).deletingLastPathComponent
+            if parent == dir { break }
+            dir = parent
+        }
     }
 
     private static func findlargefilesSBX(
         root: String,
         minSize: Int64,
         includeHidden: Bool,
+        kind: santanderLargeItemKind,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
@@ -186,15 +242,17 @@ extension santanderfs {
             options.insert(.skipsHiddenFiles)
         }
 
+        let normroot = normalizelargescanroot(root)
         let skipRoots: Set<String> = ["/dev", "/proc", "/System/Volumes/VM"]
 
         var files: [santanderlargefile] = []
+        var dirtotals: [String: Int64] = [:]
         var scanned = 0
         var skipped = 0
         var lastpublish = 0.0
 
         let en = fm.enumerator(
-            at: URL(fileURLWithPath: root),
+            at: URL(fileURLWithPath: normroot),
             includingPropertiesForKeys: Array(keys),
             options: options,
             errorHandler: { _, _ in
@@ -237,22 +295,23 @@ extension santanderfs {
                 guard let size else { continue }
 
                 scanned += 1
+                adddirtotals(path: path, size: size, root: normroot, dirtotals: &dirtotals)
                 if size >= minSize {
                     files.append(santanderlargefile(path: path, size: size))
                 }
 
                 let now = Date().timeIntervalSince1970
-                if now - lastpublish >= 0.15 {
+                if now - lastpublish >= 0.25 {
                     lastpublish = now
-                    let sorted = files.sorted { $0.size > $1.size }
+                    let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
                     let dir = (path as NSString).deletingLastPathComponent
                     progress(scanned, skipped, dir.isEmpty ? "/" : dir, sorted)
                 }
             }
         }
 
-        let sorted = files.sorted { $0.size > $1.size }
-        progress(scanned, skipped, root, sorted)
+        let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
+        progress(scanned, skipped, normroot, sorted)
         return santanderlargefilescan(files: sorted, scanned: scanned, skipped: skipped)
     }
 
@@ -260,15 +319,18 @@ extension santanderfs {
         root: String,
         minSize: Int64,
         includeHidden: Bool,
+        kind: santanderLargeItemKind,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
         let mgr = laramgr.shared
+        let normroot = normalizelargescanroot(root)
         let skipRoots: Set<String> = ["/dev", "/proc", "/System/Volumes/VM"]
 
-        var stack: [(path: String, depth: Int)] = [(root, 0)]
+        var stack: [(path: String, depth: Int)] = [(normroot, 0)]
         var visited = Set<String>()
         var files: [santanderlargefile] = []
+        var dirtotals: [String: Int64] = [:]
         var scanned = 0
         var skipped = 0
         var lastpublish = 0.0
@@ -304,22 +366,23 @@ extension santanderfs {
 
                 scanned += 1
                 let size = mgr.vfssize(path: full)
+                adddirtotals(path: full, size: size, root: normroot, dirtotals: &dirtotals)
                 if size >= minSize {
                     files.append(santanderlargefile(path: full, size: size))
                 }
 
                 let now = Date().timeIntervalSince1970
-                if now - lastpublish >= 0.15 {
+                if now - lastpublish >= 0.25 {
                     lastpublish = now
-                    let sorted = files.sorted { $0.size > $1.size }
+                    let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
                     let dir = (full as NSString).deletingLastPathComponent
                     progress(scanned, skipped, dir.isEmpty ? "/" : dir, sorted)
                 }
             }
         }
 
-        let sorted = files.sorted { $0.size > $1.size }
-        progress(scanned, skipped, root, sorted)
+        let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
+        progress(scanned, skipped, normroot, sorted)
         return santanderlargefilescan(files: sorted, scanned: scanned, skipped: skipped)
     }
 }
@@ -334,6 +397,7 @@ struct santanderlargefilesview: View {
     @StateObject private var model = santanderlargefilemodel()
 
     @State private var scope: santanderLargeFileScope = .folder
+    @State private var kind: santanderLargeItemKind = .both
     @State private var threshold: santanderLargeFileThreshold = .mb100
     @State private var includeHidden = false
 
@@ -361,6 +425,12 @@ struct santanderlargefilesview: View {
                         }
                     }
 
+                    Picker("Show", selection: $kind) {
+                        ForEach(santanderLargeItemKind.allCases) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+
                     Picker("Minimum Size", selection: $threshold) {
                         ForEach(santanderLargeFileThreshold.allCases) { option in
                             Text(option.label).tag(option)
@@ -377,8 +447,15 @@ struct santanderlargefilesview: View {
                 } header: {
                     Text("Scan")
                 } footer: {
-                    if !readsbx {
-                        Text("VFS scans only see entries already present in the namecache, so some folders may be missing or incomplete.")
+                    if kind != .files || !readsbx {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if kind != .files {
+                                Text("Folder sizes are the sum of scanned file sizes inside them.")
+                            }
+                            if !readsbx {
+                                Text("VFS scans only see entries already present in the namecache, so some folders may be missing or incomplete.")
+                            }
+                        }
                     }
                 }
 
@@ -424,10 +501,10 @@ struct santanderlargefilesview: View {
                 Section {
                     if model.results.isEmpty {
                         Text(model.scanning
-                             ? "Looking for files at least \(threshold.label)..."
+                             ? "Looking for items at least \(threshold.label)..."
                              : (model.scanned == 0
                                 ? "No files were scanned."
-                                : "No files at least \(threshold.label) were found."))
+                                : "No items at least \(threshold.label) were found."))
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(model.results) { file in
@@ -469,21 +546,21 @@ struct santanderlargefilesview: View {
                                 Button(role: .destructive) {
                                     requestDelete([file])
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(file.isdir ? "Delete Folder" : "Delete", systemImage: "trash")
                                 }
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     requestDelete([file])
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(file.isdir ? "Delete Folder" : "Delete", systemImage: "trash")
                                 }
                             }
                         }
                     }
                 } header: {
                     HStack {
-                        Text("Large Files")
+                        Text("Large Items")
                         Spacer()
                         if !model.results.isEmpty {
                             Text("\(model.results.count) · \(ByteCountFormatter.string(fromByteCount: model.totalBytes, countStyle: .file))")
@@ -493,7 +570,7 @@ struct santanderlargefilesview: View {
                     }
                 }
             }
-            .navigationTitle("Large Files")
+            .navigationTitle("Large Files & Folders")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -540,6 +617,9 @@ struct santanderlargefilesview: View {
             .onChange(of: scope) { _ in
                 beginScan()
             }
+            .onChange(of: kind) { _ in
+                beginScan()
+            }
             .onChange(of: threshold) { _ in
                 beginScan()
             }
@@ -560,10 +640,16 @@ struct santanderlargefilesview: View {
                 }
             } message: {
                 if pendingDelete.count == 1, let file = pendingDelete.first {
-                    Text("Delete \(file.name) (\(file.formattedSize))? This cannot be undone.")
+                    if file.isdir {
+                        Text("Delete folder \(file.name) (\(file.formattedSize)) and everything inside it? This cannot be undone.")
+                    } else {
+                        Text("Delete \(file.name) (\(file.formattedSize))? This cannot be undone.")
+                    }
                 } else {
                     let bytes = pendingDelete.reduce(0) { $0 + $1.size }
-                    Text("Delete \(pendingDelete.count) files (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))? This cannot be undone.")
+                    let hasFolders = pendingDelete.contains { $0.isdir }
+                    let suffix = hasFolders ? ", including everything inside selected folders" : ""
+                    Text("Delete \(pendingDelete.count) items (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))\(suffix))? This cannot be undone.")
                 }
             }
             .sheet(item: $infoitem) { entry in
@@ -587,14 +673,35 @@ struct santanderlargefilesview: View {
             root: scanRoot,
             minSize: threshold.rawValue,
             includeHidden: includeHidden,
-            readsbx: readsbx
+            readsbx: readsbx,
+            kind: kind
         )
+    }
+
+    private func hasselectedancestor(for path: String) -> Bool {
+        var parent = (path as NSString).deletingLastPathComponent
+        while !parent.isEmpty && parent != "/" {
+            if selectedPaths.contains(parent) {
+                return true
+            }
+            let next = (parent as NSString).deletingLastPathComponent
+            if next == parent { break }
+            parent = next
+        }
+        return selectedPaths.contains("/")
     }
 
     private func toggleSelection(_ file: santanderlargefile) {
         if selectedPaths.contains(file.path) {
             selectedPaths.remove(file.path)
         } else {
+            if hasselectedancestor(for: file.path) {
+                return
+            }
+            if file.isdir {
+                let prefix = file.path == "/" ? "/" : file.path + "/"
+                selectedPaths = selectedPaths.filter { !$0.hasPrefix(prefix) }
+            }
             selectedPaths.insert(file.path)
         }
     }
@@ -636,7 +743,21 @@ struct santanderlargefilesview: View {
             msg = santandermsg(title: "Scan in Progress", text: "Stop the scan or wait for it to finish before deleting files.")
             return
         }
-        pendingDelete = files
+
+        let selected = Set(files.map { $0.path })
+        let roots = files.filter { file in
+            var parent = (file.path as NSString).deletingLastPathComponent
+            while !parent.isEmpty && parent != "/" {
+                if selected.contains(parent) {
+                    return false
+                }
+                let next = (parent as NSString).deletingLastPathComponent
+                if next == parent { break }
+                parent = next
+            }
+            return !selected.contains("/")
+        }
+        pendingDelete = roots.isEmpty ? files : roots
     }
 
     private func delete(_ files: [santanderlargefile]) {
@@ -682,8 +803,8 @@ struct santanderlargefilesview: View {
                     .foregroundStyle(selectedPaths.contains(file.path) ? Color.accentColor : Color.secondary)
                     .frame(width: 22)
             } else {
-                Image(systemName: "doc")
-                    .foregroundStyle(.secondary)
+                Image(systemName: file.isdir ? "folder.fill" : "doc")
+                    .foregroundStyle(file.isdir ? Color.accentColor : Color.secondary)
                     .frame(width: 22)
             }
 
