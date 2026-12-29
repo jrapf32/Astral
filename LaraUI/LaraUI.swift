@@ -457,3 +457,28 @@ public class GlobalLogger {
 public let globallogger = GlobalLogger.shared
 
 public func enable_jit(_ proc: Any?, _ bundleID: UnsafePointer<CChar>) -> Int32 { -1 }
+
+
+public struct PlainAlert: View {
+    public var title: String
+    public var icon: String
+    public var text: String
+    public var color: Color = .red
+    public var body: some View {
+        HStack {
+            Image(systemName: icon).foregroundColor(color)
+            VStack(alignment: .leading) {
+                Text(title).font(.headline)
+                Text(text).font(.caption)
+            }
+        }
+    }
+}
+
+public func createZipArchive(fromDirectory: URL, to destination: URL) throws {
+    throw NSError(domain: "Decrypt", code: 1, userInfo: [NSLocalizedDescriptionKey: "Zip creation not available in UI build"])
+}
+
+public func presentShareSheet(with url: URL) {
+    // No-op in UI build
+}
