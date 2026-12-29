@@ -411,11 +411,16 @@ extension santanderfs {
                 if values.isDirectory == true {
                     if skipRoots.contains(path) { continue }
                     var st = stat()
-                    guard stat(path, &st) == 0 else {
-                        noteskip(path, "unable to stat directory")
-                        continue
+                    let key: String
+                    if stat(path, &st) == 0 {
+                        key = "\(st.st_dev):\(st.st_ino)"
+                    } else {
+                        // stat can be denied for protected directories even
+                        // when directory enumeration is allowed. Keep the
+                        // directory in the traversal; contentsOfDirectory
+                        // below will report a real skip if access is denied.
+                        key = "path:\(path)"
                     }
-                    let key = "\(st.st_dev):\(st.st_ino)"
                     if !visited.insert(key).inserted { continue }
                     stack.append(path)
                     continue
