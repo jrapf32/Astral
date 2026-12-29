@@ -482,3 +482,10 @@ public func createZipArchive(fromDirectory: URL, to destination: URL) throws {
 public func presentShareSheet(with url: URL) {
     // No-op in UI build
 }
+
+
+public enum method: String, CaseIterable {
+    case vfs = "VFS"
+    case sbx = "Sandbox"
+    case both = "Both"
+}
