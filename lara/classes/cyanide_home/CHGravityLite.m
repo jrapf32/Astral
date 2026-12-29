@@ -41,6 +41,7 @@ static volatile int s_gravity_ptr_count = 0;
 static volatile bool s_gravity_animation_active = false;
 static double s_gravity_magnitude = 1.0;
 static double s_gravity_angle = M_PI_2;
+static int s_gravity_last_device_orientation = 1;
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
 static const double kGravityLiteSnapshotScale = 1.22;
 
@@ -1573,74 +1574,78 @@ static bool gl_build_group_in_place(uint64_t groups,
         ch_logf("[GRAVITY] live: invalid page bounds\n");
         return false;
     }
-    // Move the real SBIconViews to the page container instead of replacing them
-    // with snapshots, so taps still open apps and empty-space swipes still reach
-    // SpringBoard. The list view stays behind as the restore parent.
-    uint64_t host = gl_safe_msg(listView, "superview", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(host) || host == listView) {
-        ch_logf("[GRAVITY] live: page superview unavailable\n");
-        return false;
-    }
-    GL_CGRect hostBounds = {0};
-    if (!gl_get_rect(host, "bounds", &hostBounds) || !gl_rect_valid(hostBounds)) {
-        ch_logf("[GRAVITY] live: host bounds invalid\n");
-        return false;
-    }
 
+    // Keep the real SBIconViews inside their own SBIconListView. The list view
+    // is the physics reference view, so every page (including offscreen pages)
+    // gets its own collision bounds, taps open apps normally, and pages never
+    // disappear from the SpringBoard hierarchy. Pause SpringBoard layout for
+    // each animated icon so page layout passes cannot snap it back to the grid.
     uint64_t icons = gl_new_remote("NSMutableArray");
     uint64_t liveItems = gl_new_remote("NSMutableArray");
     uint64_t liveParents = gl_new_remote("NSMutableArray");
     uint64_t liveFrames = gl_new_remote("NSMutableArray");
+    uint64_t pauseAssertions = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(icons) || !r_is_objc_ptr(liveItems) ||
-        !r_is_objc_ptr(liveParents) || !r_is_objc_ptr(liveFrames)) {
+        !r_is_objc_ptr(liveParents) || !r_is_objc_ptr(liveFrames) ||
+        !r_is_objc_ptr(pauseAssertions)) {
         if (icons) gl_release(icons);
         if (liveItems) gl_release(liveItems);
         if (liveParents) gl_release(liveParents);
         if (liveFrames) gl_release(liveFrames);
+        if (pauseAssertions) gl_release(pauseAssertions);
         return false;
     }
 
     int added = 0;
+    uint64_t reason = r_nsstr_retained("lara.gravity");
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = iconViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
         if (!r_is_objc_ptr(parent) || parent != listView) continue;
-        GL_CGRect originalFrame;
+        GL_CGRect frame;
         GL_CGRect iconBounds;
-        GL_CGRect iconInHost;
-        if (!gl_get_rect(icon, "frame", &originalFrame) ||
+        if (!gl_get_rect(icon, "frame", &frame) ||
             !gl_get_rect(icon, "bounds", &iconBounds) ||
-            !gl_rect_valid(originalFrame) || !gl_rect_valid(iconBounds) ||
-            !gl_convert_rect_to_view(icon, iconBounds, host, &iconInHost) ||
-            !gl_rect_valid(iconInHost) || !gl_rect_overlaps_bounds(iconInHost, hostBounds)) {
+            !gl_rect_valid(frame) || !gl_rect_valid(iconBounds) ||
+            !gl_rect_overlaps_bounds(frame, pageBounds)) {
             continue;
         }
-        uint64_t frameValue = gl_value_with_rect(originalFrame);
+        uint64_t frameValue = gl_value_with_rect(frame);
         if (!r_is_objc_ptr(frameValue)) continue;
         gl_reset_transform(icon);
+        // Keep the icon inside the resized page if the device rotates while
+        // layout is paused for physics.
+        if (r_responds_main(icon, "setAutoresizingMask:"))
+            r_msg2_main(icon, "setAutoresizingMask:", 63, 0, 0, 0);
         gl_array_add(icons, icon);
         gl_array_add(liveItems, icon);
         gl_array_add(liveParents, parent);
         gl_array_add(liveFrames, frameValue);
-        r_msg2_main(host, "addSubview:", icon, 0, 0, 0);
-        gl_set_rect(icon, "setFrame:", iconInHost);
-        if (r_responds_main(icon, "setAutoresizingMask:"))
-            r_msg2_main(icon, "setAutoresizingMask:", 63, 0, 0, 0);
+        if (r_is_objc_ptr(reason) &&
+            r_responds_main(listView, "pauseLayoutForIconView:forReason:")) {
+            uint64_t assertion = r_msg2_main(listView, "pauseLayoutForIconView:forReason:",
+                                             icon, reason, 0, 0);
+            if (r_is_objc_ptr(assertion)) gl_array_add(pauseAssertions, assertion);
+        }
         added++;
     }
+    if (reason) r_release(reason);
+
     if (added <= 0) {
         ch_logf("[GRAVITY] live: no visible icons in page\n");
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
+        gl_release(pauseAssertions);
         return false;
     }
 
-    uint64_t animator = gl_animator_for_reference_view(host);
+    uint64_t animator = gl_animator_for_reference_view(listView);
     if (!r_is_objc_ptr(animator)) {
         gl_restore_live_items(liveItems, liveParents, liveFrames);
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
+        gl_release(pauseAssertions);
         return false;
     }
 
@@ -1699,6 +1704,7 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_dict_set(group, "liveItems", liveItems);
         gl_dict_set(group, "liveParents", liveParents);
         gl_dict_set(group, "liveFrames", liveFrames);
+        gl_dict_set(group, "pauseAssertions", pauseAssertions);
         gl_dict_set(group, "listView", listView);
         gl_array_add(groups, group);
         gl_release(group);
@@ -1707,15 +1713,17 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_release(animator);
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
+        gl_release(pauseAssertions);
         if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
 
-    ch_logf("[GRAVITY] Captured %s live: %d icon(s) (%0.f×%.0f pt), pending physics\n",
-           isDock ? "dock" : "home screen", added, hostBounds.w, hostBounds.h);
+    ch_logf("[GRAVITY] Captured %s live: %d icon(s) page=%0.f×%.0f pt, pending physics\n",
+           isDock ? "dock" : "home screen", added, pageBounds.w, pageBounds.h);
     gl_release(animator);
     gl_release(icons); gl_release(liveItems);
     gl_release(liveParents); gl_release(liveFrames);
+    gl_release(pauseAssertions);
     if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }
@@ -1741,6 +1749,7 @@ static bool gl_gravity_stop_inner(void)
         ch_logf("[GRAVITY] stop: SBIconController missing\n");
         return false;
     }
+    ch_gravity_stop_motion();
 
     uint64_t state = gl_get_state(ctrl);
     if (!r_is_objc_ptr(state)) {
@@ -1766,9 +1775,23 @@ static bool gl_gravity_stop_inner(void)
         uint64_t sources   = gl_dict_get(group, "sources");
         uint64_t listView  = gl_dict_get(group, "listView");
         uint64_t overlay   = gl_dict_get(group, "overlay");
+        uint64_t pauseAssertions = gl_dict_get(group, "pauseAssertions");
 
         if (r_is_objc_ptr(animator)) {
             r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
+        }
+
+        if (r_is_objc_ptr(pauseAssertions) && r_is_objc_ptr(listView)) {
+            uint64_t pn = gl_array_count(pauseAssertions);
+            if (pn > 256) pn = 256;
+            for (uint64_t j = 0; j < pn; j++) {
+                uint64_t assertion = gl_array_object(pauseAssertions, j);
+                if (!r_is_objc_ptr(assertion)) continue;
+                if (r_responds_main(listView, "removePauseLayoutAssertion:"))
+                    r_msg2_main(listView, "removePauseLayoutAssertion:", assertion, 0, 0, 0);
+                else if (r_responds_main(assertion, "invalidate"))
+                    r_msg2_main(assertion, "invalidate", 0, 0, 0, 0);
+            }
         }
 
         uint64_t resetItems = r_is_objc_ptr(icons) ? icons : snapshots;
@@ -2172,6 +2195,106 @@ bool ch_gravity_set_accelerometer_angle(double angle)
     }
     r_settle_us(oldSettle);
     return true;
+}
+
+// Runs inside SpringBoard, which stays foreground while Lara is backgrounded.
+// Polling CMMotionManager.deviceMotion from the Lara background task lets the
+// gravity angle keep following the accelerometer during the fall.
+bool ch_gravity_motion_start(void)
+{
+    uint64_t ctrl = gl_icon_controller();
+    uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
+    if (!r_is_objc_ptr(state)) return false;
+    uint64_t manager = gl_dict_get(state, "motionManager");
+    if (!r_is_objc_ptr(manager)) {
+        uint64_t cls = r_class("CMMotionManager");
+        if (!r_is_objc_ptr(cls)) {
+            ch_logf("[GRAVITY] CMMotionManager unavailable in SpringBoard\n");
+            return false;
+        }
+        manager = r_msg2(cls, "alloc", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(manager)) return false;
+        manager = r_msg2_main(manager, "init", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(manager)) return false;
+        gl_set_double(manager, "setDeviceMotionUpdateInterval:", 0.05);
+        gl_dict_set(state, "motionManager", manager);
+        gl_release(manager);
+    }
+    if (r_responds_main(manager, "isDeviceMotionAvailable") &&
+        (r_msg2_main(manager, "isDeviceMotionAvailable", 0, 0, 0, 0) & 0xff) == 0) {
+        ch_logf("[GRAVITY] device motion unavailable in SpringBoard\n");
+        return false;
+    }
+    uint64_t uidCls = r_class("UIDevice");
+    uint64_t device = r_is_objc_ptr(uidCls) ? r_msg2(uidCls, "currentDevice", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(device)) {
+        int orientation = (int)(r_msg2_main(device, "orientation", 0, 0, 0, 0) & 0x7fffffff);
+        if (orientation >= 1 && orientation <= 4)
+            s_gravity_last_device_orientation = orientation;
+    }
+    if (r_responds_main(manager, "startDeviceMotionUpdates"))
+        r_msg2_main(manager, "startDeviceMotionUpdates", 0, 0, 0, 0);
+    ch_logf("[GRAVITY] SpringBoard device motion started (orientation=%d)\n",
+            s_gravity_last_device_orientation);
+    return true;
+}
+
+bool ch_gravity_poll_motion(void)
+{
+    uint32_t oldSettle = r_settle_us(0);
+    uint64_t ctrl = gl_icon_controller();
+    uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
+    if (!r_is_objc_ptr(state)) { r_settle_us(oldSettle); return false; }
+    uint64_t manager = gl_dict_get(state, "motionManager");
+    if (!r_is_objc_ptr(manager)) { r_settle_us(oldSettle); return false; }
+    uint64_t motion = gl_safe_msg(manager, "deviceMotion", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(motion)) { r_settle_us(oldSettle); return false; }
+    struct { double x, y, z; } g = { 0.0, 0.0, 0.0 };
+    if (!r_msg2_main_struct_ret(motion, "gravity", &g, sizeof(g),
+                                NULL, 0, NULL, 0, NULL, 0, NULL, 0)) {
+        r_settle_us(oldSettle);
+        return false;
+    }
+    uint64_t uidCls = r_class("UIDevice");
+    uint64_t device = r_is_objc_ptr(uidCls) ? r_msg2(uidCls, "currentDevice", 0, 0, 0, 0) : 0;
+    int orientation = r_is_objc_ptr(device)
+        ? (int)(r_msg2_main(device, "orientation", 0, 0, 0, 0) & 0x7fffffff) : 0;
+    if (orientation >= 1 && orientation <= 4)
+        s_gravity_last_device_orientation = orientation;
+    else
+        orientation = s_gravity_last_device_orientation;
+    double dx = 0.0, dy = 0.0;
+    switch (orientation) {
+    case 2: // UIDeviceOrientationPortraitUpsideDown
+        dx = -g.x; dy = g.y;
+        break;
+    case 3: // UIDeviceOrientationLandscapeLeft (home button right)
+        dx = -g.y; dy = -g.x;
+        break;
+    case 4: // UIDeviceOrientationLandscapeRight (home button left)
+        dx = g.y; dy = g.x;
+        break;
+    default: // Portrait
+        dx = g.x; dy = -g.y;
+        break;
+    }
+    bool ok = false;
+    if (hypot(dx, dy) >= 0.2) {
+        double angle = atan2(dy, dx);
+        ok = ch_gravity_set_accelerometer_angle(angle);
+    }
+    r_settle_us(oldSettle);
+    return ok;
+}
+
+void ch_gravity_stop_motion(void)
+{
+    uint64_t ctrl = gl_icon_controller();
+    uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
+    if (!r_is_objc_ptr(state)) return;
+    uint64_t manager = gl_dict_get(state, "motionManager");
+    if (r_is_objc_ptr(manager) && r_responds_main(manager, "stopDeviceMotionUpdates"))
+        r_msg2_main(manager, "stopDeviceMotionUpdates", 0, 0, 0, 0);
 }
 
 bool ch_gravity_update_angle(double angle, double magnitude)

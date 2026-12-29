@@ -103,6 +103,10 @@ final class laramgr: ObservableObject {
     private let gravityMotionManager = CMMotionManager()
     private var gravityMotionAngle: Double?
     private var gravityMotionRunning = false
+    private let gravityKeepAliveQueue = DispatchQueue(label: "com.roooot.lara.gravity-keepalive")
+    private var gravityKeepAliveTimer: DispatchSourceTimer?
+    private var gravityKeepAliveActive = false
+    private var gravityKeepAliveCompletion: (() -> Void)?
     var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
@@ -941,13 +945,78 @@ final class laramgr: ObservableObject {
         }
     }
 
-    private func releaseGravityPhysicsIfNeeded() {
-        guard rcready else { return }
+    private func releaseGravityPhysicsIfNeeded() -> Bool {
+        guard rcready else { return false }
+        _ = ch_gravity_motion_start()
         updateGravityMotionAngle(gravityMotionManager.deviceMotion)
         if let motionAngle = gravityMotionAngle {
             _ = ch_gravity_set_accelerometer_angle(motionAngle)
         }
-        _ = ch_gravity_start_pending()
+        return ch_gravity_start_pending()
+    }
+
+    private func beginGravityKeepAlive(completion: @escaping () -> Void) {
+        guard !gravityKeepAliveActive else {
+            completion()
+            return
+        }
+        gravityKeepAliveActive = true
+        gravityKeepAliveCompletion = completion
+        let timer = DispatchSource.makeTimerSource(queue: gravityKeepAliveQueue)
+        timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.gravityKeepAliveActive else { return }
+            _ = ch_gravity_poll_motion()
+        }
+        gravityKeepAliveTimer = timer
+        timer.resume()
+        logmsg("(gravity) keeping session alive for live accelerometer tilt")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+            self?.endGravityKeepAlive()
+        }
+    }
+
+    // Finish the deferred background teardown after the Gravity fall has had
+    // time to follow device tilt, or immediately if Lara comes foreground.
+    private func endGravityKeepAlive() {
+        guard gravityKeepAliveActive else { return }
+        gravityKeepAliveActive = false
+        gravityKeepAliveTimer?.cancel()
+        gravityKeepAliveTimer = nil
+        // Let an in-flight poll tick finish before destroying the RPC session.
+        gravityKeepAliveQueue.sync {}
+        let completion = gravityKeepAliveCompletion
+        gravityKeepAliveCompletion = nil
+        if rcready {
+            ch_gravity_stop_motion()
+        }
+        if sceneIsActive {
+            autoReinitAfterBackground = false
+            completion?()
+            return
+        }
+        guard dsready && !krwSuspended && !krwSuspendInFlight else {
+            completion?()
+            return
+        }
+        let finishBackground = { [weak self] in
+            guard let self else {
+                completion?()
+                return
+            }
+            guard self.dsready && !self.krwSuspended &&
+                  !self.krwSuspendInFlight else {
+                completion?()
+                if self.sceneIsActive { self.handleSceneBecameActive() }
+                return
+            }
+            self.performBackgroundSuspend(completion: completion)
+        }
+        if rcready || sbProc != nil || ytProc != nil {
+            rcdestroy(completion: finishBackground)
+        } else {
+            finishBackground()
+        }
     }
 
     func startGravityMotionUpdates() {
@@ -1019,6 +1088,10 @@ final class laramgr: ObservableObject {
 
     func handleBackgrounded(completion: (() -> Void)? = nil) {
         sceneIsActive = false
+        if gravityKeepAliveActive {
+            completion?()
+            return
+        }
         let hadRemote = rcready || sbProc != nil || ytProc != nil
         // A RemoteCall setup in flight keeps reading through the socket
         // carrier. Tearing the carrier down underneath it leaves the newly
@@ -1039,8 +1112,15 @@ final class laramgr: ObservableObject {
         }
         // Release any staged Gravity physics now, while RemoteCall is still
         // alive, so the drop is visible on the Home Screen instead of running
-        // behind Lara's foreground window.
-        releaseGravityPhysicsIfNeeded()
+        // behind Lara's foreground window. If it started, keep the session
+        // alive briefly so the background task can feed live accelerometer
+        // tilt into SpringBoard while the icons are falling.
+        let gravityStarted = releaseGravityPhysicsIfNeeded()
+        if gravityStarted && hadRemote && dsready && !krwSuspended && !krwSuspendInFlight {
+            autoReinitAfterBackground = true
+            beginGravityKeepAlive(completion: completion ?? {})
+            return
+        }
 
         let finishBackground = { [weak self] in
             guard let self else {
@@ -1096,6 +1176,9 @@ final class laramgr: ObservableObject {
 
     func handleSceneBecameActive() {
         sceneIsActive = true
+        if gravityKeepAliveActive {
+            endGravityKeepAlive()
+        }
         if lifecycleTeardownInFlight || krwSuspendInFlight {
             // Background cleanup completion will resume KRW and/or reinit.
             return
