@@ -439,6 +439,13 @@ static bool KRWFindFunctionStart(const uint8_t *code, size_t length,
     if (offset >= length || (offset & 3u)) return false;
     for (;;) {
         if (KRWIsFunctionStartWord(KRWCodeWord(code, offset))) {
+            // Newer arm64e prologues place BTI c immediately before
+            // PACIBSP/PACIASP. Callers branch to the outer BTI, so keep
+            // walking back over adjacent start markers to the entry word.
+            while (offset >= 4 &&
+                   KRWIsFunctionStartWord(KRWCodeWord(code, offset - 4))) {
+                offset -= 4;
+            }
             *start = offset;
             return true;
         }
@@ -831,11 +838,17 @@ static int KRWFindANEGeometry(const KRWReader *reader,
         size_t helperCall = 0;
         for (size_t offset = immediateCaller;
              offset + 4 <= length; offset += 4) {
-            if (offset != immediateCaller &&
-                KRWIsFunctionStartWord(KRWCodeWord(code, offset))) break;
+            const uint32_t word = KRWCodeWord(code, offset);
+            const uint32_t previous = offset >= 4 ?
+                KRWCodeWord(code, offset - 4) : 0;
+            const bool prologueTail =
+                offset == immediateCaller + 4 &&
+                KRWIsFunctionStartWord(previous) &&
+                (word == 0xd503233fu || word == 0xd503237fu);
+            if (offset != immediateCaller && !prologueTail &&
+                KRWIsFunctionStartWord(word)) break;
             uint64_t target = 0;
-            if (KRWBranchTarget(text->vmaddr + offset,
-                                KRWCodeWord(code, offset), &target) &&
+            if (KRWBranchTarget(text->vmaddr + offset, word, &target) &&
                 target == helperAddress) {
                 helperCall = offset;
                 break;
