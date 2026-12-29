@@ -61,7 +61,7 @@ struct LaraLoaderCapabilities: View {
         } header: {
             Text("Device Effects")
         } footer: {
-            Text("IconBounce runs continuously on Home. Cylinder curves icons on each page. Gravity maps drop and tilt to force and angle.")
+            Text("IconBounce runs continuously on Home. Cylinder curves icons on each page and responds to device tilt. Gravity maps drop and tilt to force and angle.")
         }
 
         Section {

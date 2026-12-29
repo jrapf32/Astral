@@ -145,7 +145,7 @@ bool lara_snow(bool enabled, double flakes, double speed, uint32_t rgb) {
 
 // Keep snapshots alive only for the visit. Never keep view addresses between
 // edits, across SpringBoard targets or after a layout change.
-typedef bool (^IconVisitor)(uint64_t layer, unsigned index, double x);
+typedef bool (^IconVisitor)(uint64_t view, uint64_t layer, unsigned index, double x);
 
 static bool tl_page_seen(uint64_t page, const uint64_t *pages, int count) {
     for (int i = 0; i < count; i++) if (pages[i] == page) return true;
@@ -194,7 +194,7 @@ static bool visitIcons(bool includeDock, bool needPosition, IconVisitor visit) {
                 x = (center.x - CGRectGetMidX(bounds)) * 2 / bounds.size.width;
             }
             uint64_t layer = r_msg2_main(icons[j], "layer", 0, 0, 0, 0);
-            if (!layer || !visit(layer, visited, x)) {
+            if (!layer || !visit(icons[j], layer, visited, x)) {
                 ok = false;
                 break;
             }
@@ -277,7 +277,8 @@ bool lara_icon_bounce(bool enabled, double lift) {
     __block uint64_t invRemoveBounce = 0, invRemoveWiggle = 0;
     uint64_t (*pairs)[2] = animations;
     bool ok = bounce && wiggle && (!enabled || (y && z)) &&
-        visitIcons(true, false, ^bool(uint64_t layer, unsigned index, double x) {
+        visitIcons(true, false, ^bool(uint64_t view, uint64_t layer, unsigned index, double x) {
+            (void)view; (void)x;
             unsigned slot = index % phases;
             uint64_t *pair = pairs[slot];
             if (enabled) {
@@ -316,16 +317,155 @@ bool lara_icon_bounce(bool enabled, double lift) {
     return ok;
 }
 
+static uint64_t tl_cyl_controller(void)
+{
+    uint64_t cls = r_class("SBIconController");
+    return cls ? r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0) : 0;
+}
+
+static uint64_t tl_cyl_state_get(uint64_t ctrl)
+{
+    if (!ctrl) return 0;
+    uint64_t key = r_sel("laraCylinderMotionGroupsKey");
+    if (!key) return 0;
+    return r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                        ctrl, key, 0, 0, 0, 0, 0, 0);
+}
+
+static void tl_cyl_state_set(uint64_t ctrl, uint64_t groups)
+{
+    if (!ctrl) return;
+    uint64_t key = r_sel("laraCylinderMotionGroupsKey");
+    if (!key) return;
+    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                 ctrl, key, groups, groups ? 1 : 0, 0, 0, 0, 0);
+}
+
+static uint64_t tl_cyl_number(double v)
+{
+    uint64_t cls = r_class("NSNumber");
+    if (!cls) return 0;
+    uint64_t num = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!num) return 0;
+    return r_msg2_main_raw(num, "initWithDouble:", &v, sizeof(v),
+                           NO_ARG, NO_ARG, NO_ARG);
+}
+
+static uint64_t tl_cyl_motion_effect(const char *keyPath, int type,
+                                     double minV, double maxV)
+{
+    uint64_t cls = r_class("UIInterpolatingMotionEffect");
+    if (!cls || !keyPath) return 0;
+    uint64_t obj = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    uint64_t path = r_cfstr(keyPath);
+    if (!obj || !path) {
+        if (obj) r_release(obj);
+        if (path) r_release(path);
+        return 0;
+    }
+    uint64_t effect = r_msg2_main(obj, "initWithKeyPath:type:",
+                                  path, (uint64_t)(int64_t)type, 0, 0);
+    r_release(path);
+    if (!effect) {
+        r_release(obj);
+        return 0;
+    }
+    uint64_t minNum = tl_cyl_number(minV);
+    uint64_t maxNum = tl_cyl_number(maxV);
+    if (minNum && maxNum) {
+        r_msg2_main(effect, "setMinimumRelativeValue:", minNum, 0, 0, 0);
+        r_msg2_main(effect, "setMaximumRelativeValue:", maxNum, 0, 0, 0);
+    }
+    if (minNum) r_release(minNum);
+    if (maxNum) r_release(maxNum);
+    return effect;
+}
+
+static uint64_t tl_cyl_motion_group_for_x(double x, double rotation)
+{
+    double strength = rotation / 90.0;
+    if (strength <= 0.0) strength = 1.0;
+    // Horizontal tilt banks the columns vertically (outer columns move in
+    // opposite directions); vertical tilt tightens/opens the horizontal
+    // curvature. SpringBoard's UIMotionEffect engine drives this from the
+    // device accelerometer continuously, even while Lara is suspended.
+    double bank = 26.0 * strength * x;
+    double sway = 18.0 * strength * x;
+    uint64_t horiz = tl_cyl_motion_effect("center.y", 0, -bank, bank);
+    uint64_t vert = tl_cyl_motion_effect("center.x", 1, -sway, sway);
+    if (!horiz || !vert) {
+        if (horiz) r_release(horiz);
+        if (vert) r_release(vert);
+        return 0;
+    }
+    uint64_t arrayCls = r_class("NSMutableArray");
+    uint64_t effects = arrayCls ? r_msg2_main(arrayCls, "new", 0, 0, 0, 0) : 0;
+    if (effects) {
+        r_msg2_main(effects, "addObject:", horiz, 0, 0, 0);
+        r_msg2_main(effects, "addObject:", vert, 0, 0, 0);
+    }
+    uint64_t groupCls = r_class("UIMotionEffectGroup");
+    uint64_t group = groupCls ? r_msg2_main(groupCls, "alloc", 0, 0, 0, 0) : 0;
+    if (group) group = r_msg2_main(group, "init", 0, 0, 0, 0);
+    if (group && effects) {
+        r_msg2_main(group, "setMotionEffects:", effects, 0, 0, 0);
+    }
+    r_release(horiz);
+    r_release(vert);
+    if (effects) r_release(effects);
+    if (!group || !r_last_main_ok()) {
+        if (group) r_release(group);
+        return 0;
+    }
+    return group;
+}
+
+static bool configure_cylinder_animation(uint64_t animation, uint64_t path, uint64_t value)
+{
+    SET_CA(animation, KeyPath, path);
+    SET_CA(animation, FromValue, value);
+    SET_CA(animation, ToValue, value);
+    SET_CA(animation, Additive, (BOOL)NO);
+    SET_CA(animation, Duration, 1.0);
+    SET_CA(animation, RepeatCount, HUGE_VALF);
+    SET_CA(animation, RemovedOnCompletion, (BOOL)NO);
+    uint64_t forwards = r_cfstr("forwards");
+    if (!forwards) return false;
+    r_msg2_main(animation, "setFillMode:", forwards, 0, 0, 0);
+    r_release(forwards);
+    return r_last_main_ok();
+}
+
 bool lara_cylinder(bool enabled, double rotation, bool reverse) {
     if (enabled && !(rotation >= 30 && rotation <= 180)) return false;
     uint64_t key = r_cfstr("laraCylinder");
+    uint64_t path = enabled ? r_cfstr("transform") : 0;
     CATransform3D identity = {0};
     identity.m11 = 1.0; identity.m22 = 1.0; identity.m33 = 1.0; identity.m44 = 1.0;
-    // Apply the cylinder matrix directly to the icon view's layer model
-    // transform. The previous constant additive CABasicAnimation (from == to)
-    // had no visible effect on iOS 27; a model transform also survives page
-    // layout passes and icon view reuse.
-    bool ok = key && visitIcons(false, enabled, ^bool(uint64_t layer, unsigned index, double x) {
+
+    uint64_t ctrl = tl_cyl_controller();
+    uint64_t oldGroups = tl_cyl_state_get(ctrl);
+    uint64_t newGroups = enabled ? r_msg2_main(r_class("NSMutableArray"), "new", 0, 0, 0, 0) : 0;
+
+    // Cache one persistent animation, add-animation invocation and motion
+    // effect group per icon column instead of rebuilding them per icon.
+    NSMutableDictionary<NSNumber *, NSNumber *> *animations = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSNumber *> *invAdd = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSNumber *> *motionGroups = [NSMutableDictionary dictionary];
+    __block bool ok = key && (!enabled || path) && (!enabled || newGroups);
+    __block uint64_t invRemove = 0;
+
+    ok = ok && visitIcons(false, enabled, ^bool(uint64_t view, uint64_t layer, unsigned index, double x) {
+        (void)index;
+        if (oldGroups) {
+            uint64_t oldCount = r_msg2_main(oldGroups, "count", 0, 0, 0, 0);
+            if (oldCount > 32) oldCount = 32;
+            for (uint64_t gi = 0; gi < oldCount; ++gi) {
+                uint64_t group = r_msg2_main(oldGroups, "objectAtIndex:", gi, 0, 0, 0);
+                if (group && r_responds_main(view, "removeMotionEffect:"))
+                    r_msg2_main(view, "removeMotionEffect:", group, 0, 0, 0);
+            }
+        }
         if (r_responds_main(layer, "removeAnimationForKey:"))
             r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);
         if (!enabled) {
@@ -333,11 +473,67 @@ bool lara_cylinder(bool enabled, double rotation, bool reverse) {
                             NULL, 0, NULL, 0, NULL, 0);
             return r_last_main_ok();
         }
+
+        NSNumber *columnKey = @(round(x * 100.0) / 100.0);
+        uint64_t animation = animations[columnKey].unsignedLongLongValue;
+        if (!animation) {
+            CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
+            animation = r_msg2_main(r_class("CABasicAnimation"), "new", 0, 0, 0, 0);
+            if (!animation) return false;
+            uint64_t value = r_msg2_main_raw(r_class("NSValue"), "valueWithCATransform3D:",
+                                              &matrix, sizeof(matrix), NO_ARG, NO_ARG, NO_ARG);
+            if (!value || !configure_cylinder_animation(animation, path, value)) {
+                r_release(animation);
+                return false;
+            }
+            animations[columnKey] = @(animation);
+        }
+        uint64_t inv = invAdd[columnKey].unsignedLongLongValue;
+        if (!inv) {
+            inv = retainAddAnimation(layer, animation, key);
+            if (!inv) return false;
+            invAdd[columnKey] = @(inv);
+        }
+        if (!r_invocation_invoke_main(inv, layer)) return false;
+
+        // Also keep the model transform in sync for hit testing; the
+        // persistent animation keeps the visual transform across layout passes.
         CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
         r_msg2_main_raw(layer, "setTransform:", &matrix, sizeof(matrix),
                         NULL, 0, NULL, 0, NULL, 0);
+        if (!r_last_main_ok()) return false;
+
+        uint64_t group = motionGroups[columnKey].unsignedLongLongValue;
+        if (!group) {
+            group = tl_cyl_motion_group_for_x(x, rotation);
+            if (group) motionGroups[columnKey] = @(group);
+        }
+        if (group) {
+            if (r_responds_main(view, "addMotionEffect:"))
+                r_msg2_main(view, "addMotionEffect:", group, 0, 0, 0);
+            else if (r_responds_main(view, "_addMotionEffect:"))
+                r_msg2_main(view, "_addMotionEffect:", group, 0, 0, 0);
+        }
         return r_last_main_ok();
     });
+
+    if (enabled && newGroups) {
+        // Save the groups even on a partial visit so disabling Cylinder can
+        // always remove every motion effect that was attached.
+        for (NSNumber *columnKey in motionGroups) {
+            uint64_t group = motionGroups[columnKey].unsignedLongLongValue;
+            if (group) r_msg2_main(newGroups, "addObject:", group, 0, 0, 0);
+        }
+        tl_cyl_state_set(ctrl, newGroups);
+    } else if (!enabled) {
+        tl_cyl_state_set(ctrl, 0);
+    }
+    for (NSNumber *inv in invAdd.allValues) r_release(inv.unsignedLongLongValue);
+    for (NSNumber *animation in animations.allValues) r_release(animation.unsignedLongLongValue);
+    for (NSNumber *group in motionGroups.allValues) r_release(group.unsignedLongLongValue);
+    if (newGroups) r_release(newGroups);
+    r_release(invRemove);
+    if (path) r_release(path);
     r_release(key);
     return ok;
 }
