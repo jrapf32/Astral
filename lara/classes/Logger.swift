@@ -29,8 +29,9 @@ class Logger: ObservableObject {
     private var panding = ""
     private var ogstdout: Int32 = -1
     private var ogstderr: Int32 = -1
-    private var logfileurl: URL?
-    private var logfilehandle: FileHandle?
+    private let diskLog = BoundedLogFile(directory: FileManager.default.urls(
+        for: .documentDirectory, in: .userDomainMask
+    ).first)
     private let nobullshitkey = "loggernobullshit"
     private let ignoredlogsubstrings = [
         "Faulty glyph",
@@ -187,20 +188,12 @@ class Logger: ObservableObject {
             self.lastmessage = nil
             self.repeatCount = 0
         }
-        if let url = logfileurl {
-            try? logfilehandle?.close()
-            try? "".write(to: url, atomically: true, encoding: .utf8)
-            logfilehandle = try? FileHandle(forWritingTo: url)
-            if let fd = logfilehandle?.fileDescriptor {
-                let flags = fcntl(fd, F_GETFL)
-                if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
-            }
-        }
+        diskLog.reset()
     }
 
     func capture() {
         if stdoutpipe != nil { return }
-        reopenlogfileondemand()
+        diskLog.reopen()
 
         let pipe = Pipe()
         stdoutpipe = pipe
@@ -241,11 +234,7 @@ class Logger: ObservableObject {
         try? pipe.fileHandleForReading.close()
         stdoutpipe = nil
 
-        if let handle = logfilehandle {
-            try? handle.synchronize()
-            try? handle.close()
-            logfilehandle = nil
-        }
+        diskLog.close()
     }
 
     private func appendraw(_ chunk: String) {
@@ -304,69 +293,16 @@ class Logger: ObservableObject {
     }
 
     private func setuplogfile() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let url = docs.appendingPathComponent("lara.log")
-        logfileurl = url
-        
-        if FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.removeItem(at: url)
-        }
-        
-        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
-            FileAttributeKey.protectionKey: FileProtectionType.none
-        ])
-        
-        logfilehandle = try? FileHandle(forWritingTo: url)
-        try? logfilehandle?.seekToEnd()
-        if let fd = logfilehandle?.fileDescriptor {
-            let flags = fcntl(fd, F_GETFL)
-            if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
-        }
-        
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let separator = "lara started: \(formatter.string(from: Date()))"
-        self.logs = [separator]
-        self.lastwasdivider = true
-        
-        if let data = (separator + "\n").data(using: .utf8) {
-            try? logfilehandle?.write(contentsOf: data)
-            try? logfilehandle?.synchronize()
-        }
-    }
-
-    private func reopenlogfileondemand() {
-        if logfilehandle != nil { return }
-        guard let url = logfileurl else { return }
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
-                FileAttributeKey.protectionKey: FileProtectionType.none
-            ])
-        }
-        logfilehandle = try? FileHandle(forWritingTo: url)
-        try? logfilehandle?.seekToEnd()
-        if let fd = logfilehandle?.fileDescriptor {
-            let flags = fcntl(fd, F_GETFL)
-            if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
-        }
+        let header = "lara started: \(formatter.string(from: Date()))"
+        logs = [header]
+        lastwasdivider = true
+        diskLog.reset()
+        diskLog.append([header])
     }
 
     private func appendtofile(_ lines: [String]) {
-        guard let handle = logfilehandle else { return }
-        let filtered = lines.filter { !shouldignore($0) }
-        guard !filtered.isEmpty else { return }
-        let text = filtered.joined(separator: "\n") + "\n"
-        if let data = text.data(using: .utf8) {
-            let fd = handle.fileDescriptor
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var off = 0
-                while off < raw.count {
-                    let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
-                    if n <= 0 { break }
-                    off += n
-                }
-            }
-        }
+        diskLog.append(lines.filter { !shouldignore($0) })
     }
 }

@@ -1,0 +1,22 @@
+name: Log storage
+on:
+  push:
+    branches: [terminus-ios27]
+    paths:
+      - lara/classes/BoundedLogFile.swift
+      - Tests/LogStorageTests.swift
+      - .github/workflows/log-storage.yml
+permissions:
+  contents: read
+jobs:
+  storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test log size limits and rotation in a temporary directory
+        run: |
+          swiftc -parse-as-library lara/classes/BoundedLogFile.swift Tests/LogStorageTests.swift -o "$RUNNER_TEMP/log-tests"
+          "$RUNNER_TEMP/log-tests"

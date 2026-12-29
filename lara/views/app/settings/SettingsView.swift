@@ -70,6 +70,7 @@ struct SettingsView: View {
             List {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
                     AppInfoCell()
+                    NavigationLink("Lara Storage") { LaraStorageView() }
                     NavigationLink("Credits", destination: CreditsView())
                 }
                 
