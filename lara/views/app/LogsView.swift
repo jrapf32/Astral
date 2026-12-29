@@ -9,9 +9,9 @@ import SwiftUI
 
 struct LogsView: View {
     @ObservedObject var logger: Logger
-    
+
     private let nobullshitkey = "loggernobullshit"
-    let logsURL: URL = {
+    private static let logsURL: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("lara.log")
     }()
@@ -29,7 +29,10 @@ struct LogsView: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         }
                 } else {
-                    ForEach(Array(logger.logs.enumerated()), id: \.offset) { _, log in
+                    // Keep the indices and lazy rows on the same snapshot when logs are cleared.
+                    let logs = logger.logs
+                    ForEach(logs.indices, id: \.self) { index in
+                        let log = logs[index]
                         Text(log)
                             .font(.system(size: 13, design: .monospaced))
                             .lineSpacing(1)
@@ -43,7 +46,7 @@ struct LogsView: View {
             .navigationTitle("Logs")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    ShareLink(item: logsURL) {
+                    ShareLink(item: Self.logsURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
 
@@ -54,7 +57,7 @@ struct LogsView: View {
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
-                    
+
                     Button {
                         globallogger.clear()
                     } label: {
