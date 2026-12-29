@@ -15,8 +15,8 @@
     "params": ["@param:switch|bounce|Bounce icons|true", "@param:slider|lift|Bounce height|17"]
   },
   {
-    "version": 1, "id": "lara.cylinder", "name": "Cylinder", "author": "lara",
-    "summary": "Curve icon columns",
+    "version": 1, "id": "lara.cylinder", "name": "Cylinder", "author": "vishalvinjapuri / lara",
+    "summary": "Cylinder page-swipe effects",
     "params": ["@param:slider|rotation|Rotation|90", "@param:switch|reverse|Reverse direction|false"]
   },
   {

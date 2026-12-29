@@ -127,3 +127,7 @@ The links below are for [rooootdev/lara](https://github.com/rooootdev/lara). See
 - ecc521 for the freed-page KASLR slide resolver used by Terminus
 - forcequit for the Terminus RemoteCall work and layout records
 - [Revealer-team](https://github.com/Revealer-team) for developing [Terminus](https://github.com/Revealer-team/Terminus).
+- [vishalvinjapuri](https://github.com/vishalvinjapuri) for [ios-cylinder](https://github.com/vishalvinjapuri/ios-cylinder), integrated for the iOS 27 Cylinder page-swipe effects.
+- [Reed Weichler](https://github.com/rweichler) and [Ryan Nair](https://github.com/ryannair05) for [Cylinder](https://github.com/rweichler/cylinder) and [Cylinder-Reborn](https://github.com/ryannair05/Cylinder-Reborn), and the effect authors Beta382, cylgom, gertab, JGTweaks, KnifeOfPi, Qaanol, r_idn, rweichler, supermamon and ViktorX11 ([MIT](LICENSE-Cylinder)).
+- [ossieandco](https://github.com/Ping-2o/lara-f2/pull/238) for the Cylinder Live scroll-scrubbed animation approach on iOS 27.
+- [Lua](https://www.lua.org) by Lua.org, PUC-Rio ([MIT](LICENSE-Lua)).

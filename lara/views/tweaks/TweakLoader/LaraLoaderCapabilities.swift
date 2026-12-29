@@ -7,6 +7,37 @@ struct LaraLoaderCapabilities: View {
     @State private var copying = false
     @State private var receipt: String?
     @State private var failure: String?
+    @State private var cylinderSelection: Set<String>
+    @State private var cylinderSetting: String
+
+    private static let cylinderEffects: [String] = {
+        let list: [String] = (cyl_all_effects() as? [String]) ?? []
+        return list.isEmpty ? ["Cube"] : list
+    }()
+
+    init(session: LoaderSession, copyIcons: @escaping (IconTheme) async throws -> String) {
+        self.session = session
+        self.copyIcons = copyIcons
+        let all = Self.cylinderEffects
+        let raw = UserDefaults.standard.string(forKey: "CylinderEffect") ?? "Cube"
+        let picked = raw.components(separatedBy: "\n").filter { all.contains($0) }
+        let initial = picked.isEmpty ? (all.contains("Cube") ? ["Cube"] : Array(all.prefix(1))) : picked
+        _cylinderSelection = State(initialValue: Set(initial))
+        _cylinderSetting = State(initialValue: initial.joined(separator: "\n"))
+    }
+
+    private func updateCylinderEffect(_ selection: Set<String>) {
+        let ordered = Self.cylinderEffects.filter { selection.contains($0) }
+        let setting = ordered.isEmpty ? "Cube" : ordered.joined(separator: "\n")
+        cylinderSetting = setting
+        UserDefaults.standard.set(setting, forKey: "CylinderEffect")
+        guard let host = session.host as? LaraTweakHost,
+              host.plugins.cylinder != nil, host.confirmed, !session.applying else { return }
+        Task {
+            do { try await session.reapply() }
+            catch { failure = error.localizedDescription }
+        }
+    }
 
     private var selectionName: String {
         var name = cyCStringBuffer()
@@ -57,11 +88,28 @@ struct LaraLoaderCapabilities: View {
             effect("Gravity Lite", enabled: host?.gravity != nil)
             effect("Snow", enabled: host?.plugins.snow != nil)
             effect("IconBounce", enabled: host?.plugins.lift != nil)
-            effect("Cylinder (static)", enabled: host?.plugins.cylinder != nil)
+            effect("Cylinder", enabled: host?.plugins.cylinder != nil)
         } header: {
             Text("Device Effects")
         } footer: {
-            Text("IconBounce runs continuously on Home. Cylinder curves icons on each page and responds to device tilt. Gravity maps drop and tilt to force and angle.")
+            Text("IconBounce runs continuously on Home. Gravity maps drop and tilt to force and angle.")
+        }
+
+        Section {
+            NavigationLink {
+                CylinderEffectPicker(effects: Self.cylinderEffects, selection: $cylinderSelection) { selection in
+                    updateCylinderEffect(selection)
+                }
+            } label: {
+                LabeledContent("Effect", value: cylinder_effect_summary(cylinderSetting))
+            }
+            Text("Plays while you swipe between Home Screen pages.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("Cylinder")
+        } footer: {
+            Text("Cylinder page effects integrated from vishalvinjapuri/ios-cylinder, based on Cylinder by Reed Weichler and Ryan Nair's Cylinder-Reborn.")
         }
 
         Section {
@@ -165,5 +213,55 @@ struct LaraLoaderCapabilities: View {
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .foregroundStyle(active ? .primary : .secondary)
         }
+    }
+}
+
+
+private struct CylinderEffectPicker: View {
+    let effects: [String]
+    @Binding var selection: Set<String>
+    let onChange: (Set<String>) -> Void
+
+    var body: some View {
+        List {
+            Section {
+                Text("Choose one effect, or combine several. The effect plays while you swipe between Home Screen pages.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Effects") {
+                ForEach(effects, id: \.self) { effect in
+                    Button {
+                        var next = selection
+                        if next.contains(effect) {
+                            if next.count > 1 { next.remove(effect) }
+                        } else {
+                            next.insert(effect)
+                        }
+                        selection = next
+                        onChange(next)
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(cyl_effect_title(effect))
+                                Text(cyl_effect_author(effect))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selection.contains(effect) {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .navigationTitle("Cylinder Effect")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
