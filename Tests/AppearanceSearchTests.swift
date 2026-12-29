@@ -23,6 +23,8 @@ struct SearchTests {
         precondition(search("system colors").first?.page == .colors)
         precondition(search("typeface").first?.page == .fonts)
         precondition(search("hidden icons").first?.page == .icons)
+        precondition(search("dark board").first?.page == .darkBoard)
+        precondition(search("icon theme gallery").first?.page == .darkBoard)
         for page in AppearancePage.allCases {
             let matches = search(page.rawValue)
             precondition(matches.first?.page == page, "Title mismatch: \(page.rawValue)")

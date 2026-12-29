@@ -1,6 +1,7 @@
 import Foundation
 
 enum AppearancePage: String, CaseIterable, Identifiable {
+    case darkBoard = "DarkBoard"
     case preview = "Appearance previews"
     case loader = "Tweak Loader"
     case glass = "Liquid Glass"
@@ -24,6 +25,8 @@ enum AppearancePage: String, CaseIterable, Identifiable {
     // accidentally satisfy different words of a multi-word search.
     private func settings(version: Double) -> [(String, String)] {
         switch self {
+        case .darkBoard:
+            return [("Icon theme gallery", "dark board previews explore authors cowabunga")]
         case .preview:
             return [
                 ("Rows and columns", "home screen homescreen layout icon grid springboard"),

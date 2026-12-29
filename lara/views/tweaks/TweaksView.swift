@@ -48,6 +48,18 @@ struct TweaksView: View {
                         }
                     }
                     Section {
+                        NavigationLink {
+                            DarkBoardExploreView(previewOnly: true)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("DarkBoard").font(.headline)
+                                    Text("Browse icon theme previews").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "square.grid.2x2")
+                            }
+                        }
                         NavigationLink("Appearance previews") { AppearanceWorkbench() }
                         NavigationLink(destination: LaraLoaderScreen()) {
                             Label {
@@ -150,7 +162,7 @@ struct TweaksView: View {
 
     private func available(_ page: AppearancePage) -> Bool {
         switch page {
-        case .preview, .loader: return true
+        case .preview, .loader, .darkBoard: return true
         case .remote: return mgr.dsready && mgr.rcready
         case .glass, .springboard, .fonts: return mgr.dsready && mgr.vfsready
         case .passcode: return mgr.dsready && mgr.sbxready
@@ -161,6 +173,7 @@ struct TweaksView: View {
 
     @ViewBuilder private func destination(for page: AppearancePage) -> some View {
         switch page {
+        case .darkBoard: DarkBoardExploreView(previewOnly: true)
         case .preview: AppearanceWorkbench()
         case .loader: LaraLoaderScreen()
         case .glass: LiquidGlassView()
@@ -221,11 +234,6 @@ struct TweaksView: View {
                         .disabled(!mgr.vfsready)
                     NavigationLink("OTA Updates", destination: OTAView(mgr: mgr))
                     NavigationLink("Screen Time", destination: ScreenTimeView(mgr: mgr))
-                }
-                
-                Section(header: HeaderLabel(text: "Broken", icon: "exclamationmark.triangle.fill")) {
-                    NavigationLink("DarkBoard", destination: DarkBoardView())
-                        .disabled(true)
                 }
                 
                 NavigationLink("Extra Tools", destination: ToolsView())
