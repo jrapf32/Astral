@@ -492,8 +492,8 @@ public enum method: String, CaseIterable {
 
 
 extension UIImage {
-    public func resizeToApprox(allowedSizeInBytes: Int) throws -> UIImage? {
-        return self
+    public func resizeToApprox(allowedSizeInBytes: Int) throws -> Data? {
+        return self.pngData()
     }
 }
 
@@ -503,9 +503,15 @@ public class SantanderChown {
     }
 }
 
+public struct ZipEntry {
+    public var path: String = ""
+    public var isDirectory: Bool = false
+}
+
 public struct ZipArchive {
-    public let entries: [String] = []
+    public var entries: [ZipEntry] = []
     public init(data: Data) throws {}
+    public func extract(_ entry: ZipEntry) throws -> Data { Data() }
 }
 
 
