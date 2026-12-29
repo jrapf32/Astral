@@ -89,6 +89,9 @@ bool ch_layout_apply_in_session_shape(double extraLeft, double extraRight, doubl
                                       double dockLeft, double dockRight, double homeScale, double dockScale,
                                       double customCornerRadius);
 bool ch_layout_restore_in_session(void);
+int ch_home_page_list_views(uint64_t *out, int cap);
+uint64_t ch_home_dock_list_view(void);
+int ch_list_view_icon_views(uint64_t listView, uint64_t *out, int cap, bool buildMissing);
 
 // SpringBoard memory-patch tweaks
 bool ch_disable_app_library(void);

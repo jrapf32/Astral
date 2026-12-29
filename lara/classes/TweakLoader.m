@@ -153,88 +153,58 @@ static bool tl_page_seen(uint64_t page, const uint64_t *pages, int count) {
 }
 
 static bool visitIcons(bool includeDock, bool needPosition, IconVisitor visit) {
-    uint64_t manager = iconManager();
-    uint64_t root = rootFolder(manager);
-    uint64_t folder = 0;
-    if (r_responds(root, "folderView"))
-        folder = r_msg2_main(root, "folderView", 0, 0, 0, 0);
-    if (!folder && r_responds(root, "rootFolderView"))
-        folder = r_msg2_main(root, "rootFolderView", 0, 0, 0, 0);
-    if (!folder && r_responds(root, "contentView"))
-        folder = r_msg2_main(root, "contentView", 0, 0, 0, 0);
-    uint64_t pages[66];
-    uint64_t listClass = r_class("SBIconListView"), iconClass = r_class("SBIconView");
-    if (!iconClass || !listClass) return false;
-    int count = 0;
-    uint64_t lists = r_is_objc_ptr(folder) && r_responds(folder, "iconListViews")
-        ? r_msg2_main_retained(folder, "iconListViews") : 0;
-    if (lists) {
-        uint64_t tmp[65] = {0};
-        int n = r_array_items_of_class(lists, listClass, tmp, 65);
-        for (int i = 0; i < n && i < 65 && count < 64; i++) {
-            if (r_is_objc_ptr(tmp[i]) && !tl_page_seen(tmp[i], pages, count))
-                pages[count++] = tmp[i];
-        }
+    uint64_t pages[66] = {0};
+    int count = ch_home_page_list_views(pages, 64);
+    uint64_t dock = includeDock ? ch_home_dock_list_view() : 0;
+    if (r_is_objc_ptr(dock) && !tl_page_seen(dock, pages, count) && count < 65)
+        pages[count++] = dock;
+    if (count <= 0) {
+        ch_logf("[Tweak Loader] No home page list views found\n");
+        return false;
     }
-    // iconListViewAtIndex: is authoritative for every home page, including
-    // off-screen pages that iconListViews can omit.
-    if (r_responds_main(root, "iconListViewCount") &&
-        r_responds_main(root, "iconListViewAtIndex:")) {
-        uint64_t pageCount = r_msg2_main(root, "iconListViewCount", 0, 0, 0, 0);
-        if (pageCount > 64) pageCount = 64;
-        for (uint64_t i = 0; i < pageCount && count < 64; i++) {
-            uint64_t page = r_msg2_main(root, "iconListViewAtIndex:", i, 0, 0, 0);
-            if (!r_is_objc_ptr(page) || tl_page_seen(page, pages, count)) continue;
-            if ((r_msg2_main(page, "isKindOfClass:", listClass, 0, 0, 0) & 0xff) == 0) continue;
-            pages[count++] = page;
-        }
-    }
-    bool ok = count > 0 && count <= 64;
-    uint64_t dock = 0;
-    if (ok && r_responds(manager, "dockListView"))
-        dock = r_msg2_main_retained(manager, "dockListView");
-    if (dock && includeDock) pages[count++] = dock;
-    if (lists) r_release(lists);
 
     unsigned visited = 0;
-    for (int i = 0; ok && i < count; ++i) {
-        if (pages[i] == dock && (!includeDock || i != count - 1)) continue;
-        uint64_t subs = r_msg2_main_retained(pages[i], "subviews");
+    bool ok = true;
+    int pagesWithIcons = 0;
+    for (int i = 0; i < count && ok; ++i) {
+        uint64_t page = pages[i];
+        if (!r_is_objc_ptr(page)) continue;
         uint64_t icons[257];
-        int n = subs ? r_array_items_of_class(subs, iconClass, icons, 257) : 0;
-        if (subs) r_release(subs);
-        if (n == 0 && r_responds_main(pages[i], "layoutIconsNow")) {
-            // Off-screen pages may not have built their icon views yet.
-            r_msg2_main(pages[i], "layoutIconsNow", 0, 0, 0, 0);
-            subs = r_msg2_main_retained(pages[i], "subviews");
-            n = subs ? r_array_items_of_class(subs, iconClass, icons, 257) : 0;
-            if (subs) r_release(subs);
-        }
-        if (n == 0) continue;
-        ok = n > 0 && n <= 256;
+        // Materialises icon views on off-screen pages too, so animations and
+        // transforms reach every page instead of only the current one.
+        int n = ch_list_view_icon_views(page, icons, 256, true);
+        if (n <= 0 || n > 256) continue;
+        pagesWithIcons++;
         CGRect bounds = CGRectZero;
-        if (ok && n && needPosition)
-            ok = r_msg2_main_struct_ret(pages[i], "bounds", &bounds, sizeof(bounds),
-                                        NO_ARG, NO_ARG, NO_ARG, NO_ARG) && bounds.size.width > 0;
-        for (int j = 0; ok && j < n; ++j) {
+        if (needPosition &&
+            !(r_msg2_main_struct_ret(page, "bounds", &bounds, sizeof(bounds),
+                                     NO_ARG, NO_ARG, NO_ARG, NO_ARG) && bounds.size.width > 0)) {
+            ok = false;
+            break;
+        }
+        for (int j = 0; j < n; ++j) {
             double x = 0;
             if (needPosition) {
                 CGPoint center;
-                ok = r_msg2_main_struct_ret(icons[j], "center", &center, sizeof(center),
-                                             NO_ARG, NO_ARG, NO_ARG, NO_ARG);
-                if (!ok) break;
+                if (!r_msg2_main_struct_ret(icons[j], "center", &center, sizeof(center),
+                                             NO_ARG, NO_ARG, NO_ARG, NO_ARG)) {
+                    ok = false;
+                    break;
+                }
                 x = (center.x - CGRectGetMidX(bounds)) * 2 / bounds.size.width;
             }
             uint64_t layer = r_msg2_main(icons[j], "layer", 0, 0, 0, 0);
-            ok = layer && visit(layer, visited, x);
-            if (ok) ++visited;
+            if (!layer || !visit(layer, visited, x)) {
+                ok = false;
+                break;
+            }
+            ++visited;
         }
     }
-    r_release(dock);
-    ch_logf("[Tweak Loader] Updated %u icons%s\n", visited, ok ? "" : " (partial)");
+    ch_logf("[Tweak Loader] Updated %u icons across %d page(s)%s\n",
+            visited, pagesWithIcons, ok ? "" : " (partial)");
     return ok && visited > 0;
 }
-
 static bool changeAnimation(uint64_t layer, uint64_t key, uint64_t animation) {
     if (animation) r_msg2_main(layer, "addAnimation:forKey:", animation, key, 0, 0);
     else r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);

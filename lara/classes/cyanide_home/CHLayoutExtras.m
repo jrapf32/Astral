@@ -420,8 +420,10 @@ static bool rc_icon_is_resizable(uint64_t icon)
     if (!icon) return false;
     static const char *kClasses[] = {
         "SBApplicationIcon",
+        "SBHApplicationIcon",
         "SBHClockApplicationIcon",
         "SBHCalendarApplicationIcon",
+        "SBHGenericApplicationIcon",
         NULL,
     };
     uint64_t selKind = r_sel("isKindOfClass:");
@@ -597,13 +599,44 @@ static uint64_t rc_icon_manager_for(uint64_t ctrl)
     return ctrl ? r_msg(ctrl, r_sel("iconManager"), 0, 0, 0, 0) : 0;
 }
 
+static uint64_t rc_main_obj(uint64_t obj, const char *selName)
+{
+    if (!r_is_objc_ptr(obj) || !selName) return 0;
+    if (!r_responds_main(obj, selName)) return 0;
+    return r_msg2_main(obj, selName, 0, 0, 0, 0);
+}
+
+static bool rc_is_list_view(uint64_t obj)
+{
+    uint64_t cls = r_class("SBIconListView");
+    if (!r_is_objc_ptr(obj) || !cls) return false;
+    return (r_msg2_main(obj, "isKindOfClass:", cls, 0, 0, 0) & 0xff) != 0;
+}
+
 static uint64_t rc_dock_list_view(uint64_t ctrl, uint64_t mgr)
 {
-    if (mgr) {
-        uint64_t dock = rc_safe_msg(mgr, "dockListView", 0, 0, 0, 0);
-        if (dock) return dock;
+    uint64_t rootFC = rc_safe_msg(mgr, "rootFolderController", 0, 0, 0, 0);
+    if (!rootFC) rootFC = rc_safe_msg(mgr, "_rootFolderController", 0, 0, 0, 0);
+    uint64_t rootView = rootFC ? rc_main_obj(rootFC, "rootFolderView") : 0;
+    if (!rootView && rootFC) rootView = rc_main_obj(rootFC, "folderView");
+
+    uint64_t roots[] = { rootView, rootFC, mgr, ctrl };
+    const char *sels[] = {
+        "dockListView",
+        "dockIconListView",
+        "externalDockListView",
+        "externalDockIconListView",
+        NULL,
+    };
+    for (int r = 0; r < 4; r++) {
+        uint64_t root = roots[r];
+        if (!r_is_objc_ptr(root)) continue;
+        for (int i = 0; sels[i]; i++) {
+            uint64_t dock = rc_main_obj(root, sels[i]);
+            if (rc_is_list_view(dock)) return dock;
+        }
     }
-    return ctrl ? rc_safe_msg(ctrl, "dockListView", 0, 0, 0, 0) : 0;
+    return 0;
 }
 
 // The home-screen pages straight from the root folder view
@@ -659,6 +692,108 @@ static int rc_root_page_list_views(uint64_t mgr, uint64_t *out, int cap)
         }
     }
     return n;
+}
+
+// Exported to TweakLoader.m and CHGravityLite.m so every home-screen effect
+// uses the same full page set and materialises icon views on off-screen pages.
+int ch_home_page_list_views(uint64_t *out, int cap)
+{
+    if (!out || cap <= 0) return 0;
+    uint64_t ctrl = rc_icon_controller();
+    uint64_t mgr = rc_icon_manager_for(ctrl);
+    int n = rc_root_page_list_views(mgr, out, cap);
+    if (n <= 0 && ctrl) {
+        // Fallback: root folder controller exposes pages directly.
+        uint64_t rootFC = rc_main_obj(mgr, "rootFolderController");
+        if (!rootFC) rootFC = rc_main_obj(mgr, "_rootFolderController");
+        if (rootFC && r_responds_main(rootFC, "iconListViewCount") &&
+            r_responds_main(rootFC, "iconListViewAtIndex:")) {
+            uint64_t count = r_msg2_main(rootFC, "iconListViewCount", 0, 0, 0, 0);
+            if (count > (uint64_t)cap) count = (uint64_t)cap;
+            for (uint64_t i = 0; i < count; i++) {
+                uint64_t page = r_msg2_main(rootFC, "iconListViewAtIndex:", i, 0, 0, 0);
+                if (rc_is_list_view(page)) out[n++] = page;
+            }
+        }
+    }
+    return n;
+}
+
+uint64_t ch_home_dock_list_view(void)
+{
+    uint64_t ctrl = rc_icon_controller();
+    uint64_t mgr = rc_icon_manager_for(ctrl);
+    return rc_dock_list_view(ctrl, mgr);
+}
+
+// All icon views of one page. Off-screen pages on iOS 27 do not have their
+// SBIconViews materialised by -layoutIconsNow; ask the list view to create a
+// view for each model icon that is still missing one.
+int ch_list_view_icon_views(uint64_t listView, uint64_t *out, int cap, bool buildMissing)
+{
+    if (!r_is_objc_ptr(listView) || !out || cap <= 0) return 0;
+    uint64_t clsIconView = r_class("SBIconView");
+    if (!clsIconView) return 0;
+    int found = 0;
+    #define CH_ADD_VIEW(v) do { \
+        uint64_t _v = (v); \
+        if (r_is_objc_ptr(_v) && found < cap) { \
+            bool _dup = false; \
+            for (int _i = 0; _i < found; _i++) if (out[_i] == _v) { _dup = true; break; } \
+            if (!_dup) out[found++] = _v; \
+        } \
+    } while (0)
+
+    uint64_t subs = r_msg2_main_retained(listView, "subviews");
+    if (subs) {
+        uint64_t tmp[257];
+        int n = r_array_items_of_class(subs, clsIconView, tmp, 257);
+        for (int i = 0; i < n; i++) CH_ADD_VIEW(tmp[i]);
+        r_release(subs);
+    }
+
+    uint64_t icons = 0;
+    if (r_responds_main(listView, "icons"))
+        icons = r_msg2_main_retained(listView, "icons");
+    if (!r_is_objc_ptr(icons) && r_responds_main(listView, "model")) {
+        uint64_t model = r_msg2_main(listView, "model", 0, 0, 0, 0);
+        if (r_is_objc_ptr(model) && r_responds_main(model, "icons"))
+            icons = r_msg2_main_retained(model, "icons");
+    }
+    if (!r_is_objc_ptr(icons)) return found;
+
+    uint64_t n = r_msg2_main(icons, "count", 0, 0, 0, 0);
+    if (n > 256) n = 256;
+    bool haveView = r_responds_main(listView, "iconViewForIcon:");
+    bool haveCreate = buildMissing && r_responds_main(listView, "layoutAndCreateIcon:");
+    int created = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint64_t icon = r_msg2_main(icons, "objectAtIndex:", i, 0, 0, 0);
+        if (!r_is_objc_ptr(icon)) continue;
+        uint64_t view = haveView
+            ? r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0) : 0;
+        if (!r_is_objc_ptr(view) && haveCreate) {
+            r_msg2_main(listView, "layoutAndCreateIcon:", icon, 0, 0, 0);
+            created++;
+            if (haveView)
+                view = r_msg2_main(listView, "iconViewForIcon:", icon, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(view)) CH_ADD_VIEW(view);
+    }
+    r_release(icons);
+    if (created > 0) {
+        // Pick up any views created as subviews even when iconViewForIcon:
+        // was unavailable.
+        subs = r_msg2_main_retained(listView, "subviews");
+        if (subs) {
+            uint64_t tmp[257];
+            int m = r_array_items_of_class(subs, clsIconView, tmp, 257);
+            for (int i = 0; i < m; i++) CH_ADD_VIEW(tmp[i]);
+            r_release(subs);
+        }
+    }
+    #undef CH_ADD_VIEW
+    return found;
 }
 
 // Home pages (and possibly the dock and other list views, on the fallback
@@ -1382,6 +1517,30 @@ static bool ds_layout26_renew_icon_cache(uint64_t mgr, const RC_SBIconImageInfo 
     return true;
 }
 
+// Apply the requested icon geometry directly to every materialised SBIconView
+// of one page (creating missing views for off-screen pages). On iOS 27 the
+// shared layout configuration alone only updates views on their next natural
+// rebuild and off-screen pages keep no SBIconViews at all, which is why scale
+// and corner radius previously appeared on one page only (or not at all).
+static int rc_apply_icon_info_to_page(uint64_t listView, RCResizeCtx *ctx,
+                                      const char *what, int *outResizable)
+{
+    enum { ICON_CAP = 256 };
+    uint64_t views[ICON_CAP];
+    int n = ch_list_view_icon_views(listView, views, ICON_CAP, true);
+    int resized = 0, resizable = 0;
+    for (int i = 0; i < n; i++) {
+        RCResizeResult r = rc_resize_icon_view(ctx, views[i]);
+        if (r == RCResizeSkipped) continue;
+        resizable++;
+        if (r == RCResizeDone) resized++;
+    }
+    if (outResizable) *outResizable += resizable;
+    ch_logf("[LAYOUT26]   %s: %d icon view(s), resized %d of %d resizable\n",
+            what, n, resized, resizable);
+    return resized;
+}
+
 // Returns false with *unavailable = true when nothing was changed and the
 // caller should use the per-page fallback.
 static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockLV,
@@ -1398,7 +1557,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     }
 
     struct { const char *location; NSString *where; bool dock; uint64_t cfg;
-             RC_SBIconImageInfo info; RC_UIEdgeInsets insets; } t[] = {
+             RC_SBIconImageInfo info; RC_UIEdgeInsets insets;
+             RC_SBIconImageInfo target; bool haveTarget; } t[] = {
         { "SBIconLocationRoot",            @"Home",        false },
         { "SBIconLocationRootWithWidgets", @"HomeWidgets", false },
         { "SBIconLocationDock",            @"Dock",        true  },
@@ -1424,7 +1584,11 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     uint64_t lvs[LV_CAP];
     int nlv = rc_root_page_list_views(mgr, lvs, LV_CAP - 1);
     if (nlv == 0) { ch_logf("[LAYOUT26] no live pages found\n"); return false; }
-    if (dockLV) lvs[nlv++] = dockLV;
+    if (dockLV && nlv < LV_CAP) {
+        bool haveDock = false;
+        for (int i = 0; i < nlv; i++) if (lvs[i] == dockLV) { haveDock = true; break; }
+        if (!haveDock) lvs[nlv++] = dockLV;
+    }
     if (!r_responds(lvs[0], "removeAllIconViews") || !r_responds(lvs[0], "layoutIconsNow")) {
         ch_logf("[LAYOUT26] list views can't be rebuilt\n");
         return false;
@@ -1448,6 +1612,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
             customRadius, t[i].where, "LAYOUT26", &cacheInfo, haveCacheInfo);
         RC_UIEdgeInsets insets = rc_padded_insets(&t[i].insets, t[i].dock ? dockExtra : homeExtra,
                                                   t[i].where);
+        t[i].target = info;
+        t[i].haveTarget = true;
         ch_logf("[PERF] LAYOUT26 eval %s: %.1f ms\n", t[i].location,
                 (CFAbsoluteTimeGetCurrent() - evalStart) * 1000.0);
         // Identity scale / zero padding on a stock layout must not tear down
@@ -1474,46 +1640,83 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
 
     // Before the rebuild, so the new icon views get the new cache.
     RC_SBIconImageInfo homeInfo = {0};
+    RC_SBIconImageInfo dockInfo = {0};
+    bool haveHomeInfo = false, haveDockInfo = false;
+    if (t[0].cfg && t[0].haveTarget) { homeInfo = t[0].target; haveHomeInfo = true; }
+    if (t[2].cfg && t[2].haveTarget) { dockInfo = t[2].target; haveDockInfo = true; }
     bool preload = false;
     if (anyChanged) {
         preload = rc_read_icon_info(t[0].cfg, &homeInfo) &&
                   ds_layout26_renew_icon_cache(mgr, &homeInfo);
+        haveHomeInfo = true;
+        if (t[2].cfg && rc_read_icon_info(t[2].cfg, &dockInfo)) haveDockInfo = true;
     }
+    bool didRebuild = false;
     if (!anyChanged && !preload) {
-        ch_logf("[LAYOUT26] shared layout already at requested values; skipping rebuild\n");
-        CFAbsoluteTime perfEnd = CFAbsoluteTimeGetCurrent();
-        ch_logf("[PERF] LAYOUT26 shared: config=%.1f pages=%.1f cache=%.1f apply=%.1f total=%.1f ms (pages=%d changed=0)\n",
-                (perfConfig - perfStart) * 1000.0,
-                (perfPages - perfConfig) * 1000.0,
-                (perfCache - perfPages) * 1000.0,
-                (perfEnd - perfCache) * 1000.0,
-                (perfEnd - perfStart) * 1000.0, nlv);
-        return ok;
+        ch_logf("[LAYOUT26] shared layout already at requested values; refreshing live icon views\n");
+    } else {
+        didRebuild = true;
+        // Icon views keep the size they were built with. Let each page build new
+        // ones; resizing the old ones in place left blank dock icons on iOS 26.
+        for (int i = 0; i < nlv; i++) {
+            ok = ds_layout26_clear_page_overrides(lvs[i]) && ok;
+            r_msg2_main(lvs[i], "removeAllIconViews", 0, 0, 0, 0);
+            ok = r_last_main_ok() && ok;
+            r_msg2_main(lvs[i], "layoutIconsNow", 0, 0, 0, 0);
+            ok = r_last_main_ok() && ok;
+            rc_report_progress(i + 1, nlv, i + 1, nlv);
+        }
+        if (preload) {
+            // Runs in the background, nearest pages first, as after a respring.
+            r_msg2_main(mgr, "_precacheDataForRootIcons", 0, 0, 0, 0);
+            ch_logf("[LAYOUT26] icon preload %s\n", r_last_main_ok() ? "started" : "not confirmed");
+        }
+        ch_logf("[LAYOUT26] shared layout applied, %d list view(s) rebuilt ok=%d\n", nlv, ok);
     }
 
-    // Icon views keep the size they were built with. Let each page build new
-    // ones; resizing the old ones in place left blank dock icons on iOS 26.
-    for (int i = 0; i < nlv; i++) {
-        ok = ds_layout26_clear_page_overrides(lvs[i]) && ok;
-        r_msg2_main(lvs[i], "removeAllIconViews", 0, 0, 0, 0);
-        ok = r_last_main_ok() && ok;
-        r_msg2_main(lvs[i], "layoutIconsNow", 0, 0, 0, 0);
-        ok = r_last_main_ok() && ok;
-        rc_report_progress(i + 1, nlv, i + 1, nlv);
+    // Always apply the geometry to every live SBIconView on every page: on
+    // iOS 27 the shared layout configuration setter alone does not update the
+    // already-materialised icon views' mask/radius, and off-screen pages have
+    // no icon views until -layoutAndCreateIcon: materialises them.
+    if (haveHomeInfo || haveDockInfo) {
+        RCResizeCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        bool ctxReady = false;
+        RC_SBIconImageInfo ctxInfo = {0};
+        int totalResized = 0, totalResizable = 0;
+        for (int i = 0; i < nlv; i++) {
+            uint64_t lv = lvs[i];
+            if (!r_is_objc_ptr(lv)) continue;
+            bool isDock = (dockLV && lv == dockLV) ||
+                          (r_responds_main(lv, "isDock") &&
+                           (r_msg2_main(lv, "isDock", 0, 0, 0, 0) & 0xff) != 0);
+            const RC_SBIconImageInfo *want = isDock ? (haveDockInfo ? &dockInfo : &homeInfo)
+                                                    : (haveHomeInfo ? &homeInfo : &dockInfo);
+            if (!want) continue;
+            if (!ctxReady || !rc_info_equal(&ctxInfo, want)) {
+                if (ctxReady) rc_resize_ctx_destroy(&ctx);
+                rc_resize_ctx_init(&ctx, 0, want);
+                ctxInfo = *want;
+                ctxReady = true;
+            }
+            char what[64];
+            snprintf(what, sizeof(what), "%s page[%d]", isDock ? "dock" : "home", i);
+            int resized = rc_apply_icon_info_to_page(lv, &ctx, what, &totalResizable);
+            totalResized += resized;
+        }
+        if (ctxReady) rc_resize_ctx_destroy(&ctx);
+        ch_logf("[LAYOUT26] live icon views updated: %d of %d resizable icon view(s)\n",
+                totalResized, totalResizable);
+        if (totalResizable > 0 && totalResized != totalResizable) ok = false;
     }
-    if (preload) {
-        // Runs in the background, nearest pages first, as after a respring.
-        r_msg2_main(mgr, "_precacheDataForRootIcons", 0, 0, 0, 0);
-        ch_logf("[LAYOUT26] icon preload %s\n", r_last_main_ok() ? "started" : "not confirmed");
-    }
-    ch_logf("[LAYOUT26] shared layout applied, %d list view(s) rebuilt ok=%d\n", nlv, ok);
+
     CFAbsoluteTime perfEnd = CFAbsoluteTimeGetCurrent();
-    ch_logf("[PERF] LAYOUT26 shared: config=%.1f pages=%.1f cache=%.1f apply=%.1f total=%.1f ms (pages=%d changed=1 preload=%d)\n",
+    ch_logf("[PERF] LAYOUT26 shared: config=%.1f pages=%.1f cache=%.1f apply=%.1f total=%.1f ms (pages=%d changed=%d preload=%d)\n",
             (perfConfig - perfStart) * 1000.0,
             (perfPages - perfConfig) * 1000.0,
             (perfCache - perfPages) * 1000.0,
             (perfEnd - perfCache) * 1000.0,
-            (perfEnd - perfStart) * 1000.0, nlv, preload ? 1 : 0);
+            (perfEnd - perfStart) * 1000.0, nlv, didRebuild ? 1 : 0, preload ? 1 : 0);
     return ok;
 }
 

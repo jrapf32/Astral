@@ -65,13 +65,25 @@ static uint64_t gl_root_folder_controller(uint64_t ctrl, uint64_t mgr);
 
 static uint64_t gl_dock_list_view(uint64_t ctrl, uint64_t mgr)
 {
-    uint64_t dock = gl_safe_msg(mgr, "dockListView", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(dock)) dock = gl_safe_msg(ctrl, "dockListView", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(dock)) {
-        uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
-        dock = gl_safe_msg(rootFC, "dockListView", 0, 0, 0, 0);
+    uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
+    uint64_t rootView = r_is_objc_ptr(rootFC)
+        ? gl_safe_msg(rootFC, "rootFolderView", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(rootView) && r_is_objc_ptr(rootFC))
+        rootView = gl_safe_msg(rootFC, "folderView", 0, 0, 0, 0);
+    uint64_t roots[] = { rootView, rootFC, mgr, ctrl };
+    const char *sels[] = {
+        "dockListView", "dockIconListView", "externalDockListView",
+        "externalDockIconListView", NULL
+    };
+    for (int r = 0; r < 4; r++) {
+        uint64_t root = roots[r];
+        if (!r_is_objc_ptr(root)) continue;
+        for (int i = 0; sels[i]; i++) {
+            uint64_t dock = gl_safe_msg(root, sels[i], 0, 0, 0, 0);
+            if (r_is_objc_ptr(dock)) return dock;
+        }
     }
-    return dock;
+    return 0;
 }
 
 static uint64_t gl_dock_list_view_legacy(uint64_t ctrl, uint64_t mgr)
@@ -1063,7 +1075,7 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
 {
     enum { ICON_CAP = 256 };
     uint64_t iconViews[ICON_CAP] = {0};
-    int iconCount = ch_collect_views_main(listView, iconViewCls, iconViews, ICON_CAP);
+    int iconCount = ch_list_view_icon_views(listView, iconViews, ICON_CAP, true);
     if (iconCount <= 0) {
         ch_logf("[GRAVITY] live: root has 0 SBIconViews\n");
         return false;
@@ -1236,7 +1248,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     enum { ICON_CAP = 256 };
     uint64_t itemViews[ICON_CAP] = {0};
     uint32_t oldCollectSettle = r_settle_us(0);
-    int iconCount = gl_icon_views_from_list(listView, iconViewCls, itemViews, ICON_CAP);
+    int iconCount = ch_list_view_icon_views(listView, itemViews, ICON_CAP, true);
     r_settle_us(oldCollectSettle);
     if (iconCount <= 0) {
         ch_logf("[GRAVITY] snapshot: list API returned 0 icon views.\n");
@@ -1449,6 +1461,13 @@ static bool gl_build_group(uint64_t groups,
     if (useIOS26Path) {
         return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
     }
+    // Off-screen pages cannot produce snapshot views until they are on screen;
+    // move/configure their real icon views inside an overlay that scrolls with
+    // the page instead.
+    if (!gl_view_has_visible_window_rect(listView)) {
+        ch_logf("[GRAVITY] Off-screen page: using live-icon placement\n");
+        return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
+    }
     if (gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock)) return true;
     ch_logf("[GRAVITY] Snapshot capture failed; trying live-icon fallback...\n");
     return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
@@ -1636,7 +1655,6 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
 
             bool isDock = (dockListView && listView == dockListView);
             if (isDock) continue;
-            if (!gl_view_has_visible_window_rect(listView)) continue;
             if (processedCount < LV_CAP) processed[processedCount++] = listView;
 
             ch_logf("[GRAVITY] Capturing visible home screen page %d/%d...\n",
