@@ -53,6 +53,14 @@ struct ToolsView: View {
             }
 
             Section {
+                NavigationLink("FTP Server", destination: FTPServerView())
+            } header: {
+                Text("Network")
+            } footer: {
+                Text("Start an FTP server for remote file access.")
+            }
+
+            Section {
                 HStack {
                     Text("ASLR:")
                     
