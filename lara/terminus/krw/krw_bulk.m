@@ -479,17 +479,16 @@ static BOOL KRWSessionWrite(KRWContext *context, uint64_t address,
         issued = [self write64MaxAtAddress:_bulk.control + 0x18
                                      value:value loadResult:&maxResult
                                      error:error];
-    } else if (BulkUsesComposedExactWrite(&_target)) {
-        // The acknowledgement cache treats the pointer field as data, so it
-        // safely observes the zero+max pair without dereferencing the zero.
+    } else {
+        // The pointer field is private to our synchronous bulk-read session;
+        // its temporary zero is not observed by anyone (KRW reads are
+        // serialized). The direct exact-write graph costs ~15 ANE model loads
+        // per decrease, which made every VM-map walk take seconds.
         issued = [self composedWrite64AtAddress:_bulk.control + 0x18
                                            value:value
                                   zeroLoadResult:&zeroResult
                                    maxLoadResult:&maxResult
                                            error:error];
-    } else {
-        issued = [self write64ExactAtAddress:_bulk.control + 0x18
-                                  value:value error:error];
     }
     if (!issued) return NO;
 
