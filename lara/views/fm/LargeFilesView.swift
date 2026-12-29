@@ -8,6 +8,23 @@ import Combine
 import UIKit
 import Darwin
 
+@_silgen_name("fs_snapshot_list")
+private func lara_fs_snapshot_list(
+    _ fd: Int32,
+    _ attrlist: UnsafeMutablePointer<attrlist>?,
+    _ attrbuf: UnsafeMutableRawPointer?,
+    _ attrbufsize: Int,
+    _ flags: UInt32
+) -> Int32
+
+private func laraCString<T>(_ tuple: inout T) -> String {
+    withUnsafePointer(to: &tuple) { ptr in
+        ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<T>.size) {
+            String(cString: $0)
+        }
+    }
+}
+
 struct santanderlargefile: Identifiable, Hashable {
     let path: String
     let size: Int64
@@ -70,6 +87,8 @@ struct santanderlargefilescan {
     let files: [santanderlargefile]
     let scanned: Int
     let skipped: Int
+    let scannedLogicalBytes: Int64
+    let scannedAllocatedBytes: Int64
     let resolvedRoot: String
     let skippedSamples: [String]
 }
@@ -80,6 +99,8 @@ final class santanderlargefilemodel: ObservableObject {
     @Published var scanning = false
     @Published var scanned = 0
     @Published var skipped = 0
+    @Published var scannedLogicalBytes: Int64 = 0
+    @Published var scannedAllocatedBytes: Int64 = 0
     @Published var current = ""
     @Published var scanRoot = ""
     @Published var requestedRoot = ""
@@ -123,6 +144,8 @@ final class santanderlargefilemodel: ObservableObject {
             self.totalBytes = 0
             self.scanned = 0
             self.skipped = 0
+            self.scannedLogicalBytes = 0
+            self.scannedAllocatedBytes = 0
             self.skippedSamples = []
             self.current = root
             self.scanRoot = root
@@ -194,6 +217,8 @@ final class santanderlargefilemodel: ObservableObject {
         totalBytes = outcome.files.reduce(0) { $0 + $1.size }
         scanned = outcome.scanned
         skipped = outcome.skipped
+        scannedLogicalBytes = outcome.scannedLogicalBytes
+        scannedAllocatedBytes = outcome.scannedAllocatedBytes
         resolvedRoot = outcome.resolvedRoot
         skippedSamples = outcome.skippedSamples
         current = ""
@@ -294,7 +319,7 @@ extension santanderfs {
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
         let fm = FileManager.default
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .fileAllocatedSizeKey]
         let normroot = resolvelargescanroot(root)
         let skipRoots: Set<String> = ["/dev", "/proc", "/System/Volumes/VM"]
 
@@ -303,11 +328,13 @@ extension santanderfs {
         var skipped = 0
         var skippedSamples: [String] = []
         var scanned = 0
+        var scannedLogical: Int64 = 0
+        var scannedAllocated: Int64 = 0
         var lastpublish = 0.0
 
         func noteskip(_ path: String, _ reason: String) {
             skipped += 1
-            if skippedSamples.count < 20 {
+            if skippedSamples.count < 500 {
                 skippedSamples.append("\(path) — \(reason)")
             }
         }
@@ -319,6 +346,8 @@ extension santanderfs {
                 files: [],
                 scanned: 0,
                 skipped: skipped,
+                scannedLogicalBytes: 0,
+                scannedAllocatedBytes: 0,
                 resolvedRoot: normroot,
                 skippedSamples: skippedSamples
             )
@@ -331,6 +360,8 @@ extension santanderfs {
                 files: [],
                 scanned: 0,
                 skipped: skipped,
+                scannedLogicalBytes: 0,
+                scannedAllocatedBytes: 0,
                 resolvedRoot: normroot,
                 skippedSamples: skippedSamples
             )
@@ -392,7 +423,14 @@ extension santanderfs {
 
                 guard values.isRegularFile == true else { continue }
                 let size = Int64(values.fileSize ?? 0)
+                let allocated = Int64(
+                    values.fileAllocatedSize ??
+                    values.totalFileAllocatedSize ??
+                    values.fileSize ?? 0
+                )
                 scanned += 1
+                scannedLogical += size
+                scannedAllocated += allocated
                 adddirtotals(path: path, size: size, root: normroot, dirtotals: &dirtotals)
                 if size >= minSize {
                     files.append(santanderlargefile(path: path, size: size))
@@ -414,6 +452,8 @@ extension santanderfs {
             files: sorted,
             scanned: scanned,
             skipped: skipped,
+            scannedLogicalBytes: scannedLogical,
+            scannedAllocatedBytes: scannedAllocated,
             resolvedRoot: normroot,
             skippedSamples: skippedSamples
         )
@@ -440,11 +480,12 @@ extension santanderfs {
         var skipped = 0
         var skippedSamples: [String] = []
         var scanned = 0
+        var scannedLogical: Int64 = 0
         var lastpublish = 0.0
 
         func noteskip(_ path: String, _ reason: String) {
             skipped += 1
-            if skippedSamples.count < 20 {
+            if skippedSamples.count < 500 {
                 skippedSamples.append("\(path) — \(reason)")
             }
         }
@@ -481,6 +522,7 @@ extension santanderfs {
                 scanned += 1
                 let size = mgr.vfssize(path: full)
                 if size > 0 {
+                    scannedLogical += size
                     adddirtotals(path: full, size: size, root: normroot, dirtotals: &dirtotals)
                 }
                 if size >= minSize {
@@ -503,6 +545,8 @@ extension santanderfs {
             files: sorted,
             scanned: scanned,
             skipped: skipped,
+            scannedLogicalBytes: scannedLogical,
+            scannedAllocatedBytes: scannedLogical,
             resolvedRoot: normroot,
             skippedSamples: skippedSamples
         )
@@ -914,6 +958,108 @@ struct santanderlargefilesview: View {
         return lines.isEmpty ? ["  (volume information unavailable)"] : lines
     }
 
+    private func mountlines() -> [String] {
+        var mnt: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo(&mnt, MNT_NOWAIT)
+        guard count > 0, let mnt else {
+            return ["  (getmntinfo failed errno=\(errno))"]
+        }
+        var lines: [String] = []
+        for i in 0..<Int(count) {
+            var fs = mnt[i]
+            let on = laraCString(&fs.f_mntonname)
+            let from = laraCString(&fs.f_mntfromname)
+            let fstype = laraCString(&fs.f_fstypename)
+            let blockSize = UInt64(fs.f_bsize)
+            let total = UInt64(fs.f_blocks) * blockSize
+            let free = UInt64(fs.f_bfree) * blockSize
+            let avail = UInt64(fs.f_bavail) * blockSize
+            let flags = fs.f_flags
+            let isSnapshot = (flags & UInt32(MNT_SNAPSHOT)) != 0
+            let flagText = String(format: "0x%x", flags)
+            lines.append(
+                "  \(on) on \(from) [\(fstype)\(isSnapshot ? " SNAPSHOT" : "")] total=\(formatbytes(Int64(total))) free=\(formatbytes(Int64(free))) avail=\(formatbytes(Int64(avail))) flags=\(flagText)"
+            )
+        }
+        return lines
+    }
+
+    private func snapshotlines() -> [String] {
+        var out: [String] = []
+        for path in ["/", "/private/var"] {
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY)
+            guard fd >= 0 else {
+                out.append("  \(path): open failed errno=\(errno)")
+                continue
+            }
+            defer { Darwin.close(fd) }
+
+            var al = attrlist()
+            al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+            al.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME)
+
+            var found = false
+            var failed = false
+            for _ in 0..<8 {
+                var buf = [UInt8](repeating: 0, count: 65536)
+                let n = buf.withUnsafeMutableBytes { raw -> Int32 in
+                    lara_fs_snapshot_list(fd, &al, raw.baseAddress, raw.count, 0)
+                }
+                if n < 0 {
+                    out.append("  \(path): fs_snapshot_list failed errno=\(errno)")
+                    failed = true
+                    break
+                }
+                if n == 0 { break }
+
+                var offset = 0
+                for _ in 0..<Int(n) {
+                    guard offset + 4 <= buf.count else { break }
+                    let length = buf.withUnsafeBytes {
+                        $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+                    }
+                    guard length >= 4, offset + Int(length) <= buf.count else { break }
+                    var field = offset + 4
+                    let groupEnd = offset + Int(length)
+                    if field + 20 <= groupEnd {
+                        let common = buf.withUnsafeBytes {
+                            $0.loadUnaligned(fromByteOffset: field, as: UInt32.self)
+                        }
+                        field += 20
+                        if common & UInt32(ATTR_CMN_ERROR) != 0, field + 4 <= groupEnd {
+                            field += 4
+                        }
+                        if common & UInt32(ATTR_CMN_NAME) != 0, field + 8 <= groupEnd {
+                            let refOff = buf.withUnsafeBytes {
+                                $0.loadUnaligned(fromByteOffset: field, as: Int32.self)
+                            }
+                            let attrLen = buf.withUnsafeBytes {
+                                $0.loadUnaligned(fromByteOffset: field + 4, as: UInt32.self)
+                            }
+                            let start = field + Int(refOff)
+                            if start >= 0, start < buf.count {
+                                let maxLen = min(Int(attrLen), buf.count - start)
+                                let slice = buf[start..<(start + maxLen)]
+                                let name = String(decoding: slice, as: UTF8.self)
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
+                                if !name.isEmpty {
+                                    out.append("  \(path): snapshot \(name)")
+                                    found = true
+                                }
+                            }
+                        }
+                    }
+                    offset = groupEnd
+                }
+            }
+            if !found && !failed {
+                out.append("  \(path): no snapshots listed (or permission denied)")
+            }
+        }
+        return out.isEmpty ? ["  (no paths checked)"] : out
+    }
+
     private func makereport() -> String {
         let iso = ISO8601DateFormatter()
         let started = model.scanStartedAt.map { iso.string(from: $0) } ?? "unknown"
@@ -948,11 +1094,21 @@ struct santanderlargefilesview: View {
         lines.append("Finished: \(finished)")
         lines.append("Files scanned: \(model.scanned)")
         lines.append("Skipped/inaccessible: \(model.skipped)")
+        lines.append("Scanned logical bytes: \(formatbytes(model.scannedLogicalBytes))")
+        lines.append("Scanned allocated bytes: \(formatbytes(model.scannedAllocatedBytes))")
         lines.append("Results: \(model.results.count) items, \(formatbytes(model.totalBytes))")
         lines.append("")
         lines.append("Filesystems")
         lines.append("-----------")
         lines.append(contentsOf: filesystemlines())
+        lines.append("")
+        lines.append("Mounted Filesystems")
+        lines.append("-------------------")
+        lines.append(contentsOf: mountlines())
+        lines.append("")
+        lines.append("APFS Snapshots")
+        lines.append("--------------")
+        lines.append(contentsOf: snapshotlines())
         lines.append("")
         lines.append("Items (sorted by size, largest first)")
         lines.append("--------------------------------------")

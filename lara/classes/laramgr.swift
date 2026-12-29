@@ -227,12 +227,14 @@ final class laramgr: ObservableObject {
         vfsfailed = false
         vfsrunning = true
         vfsprogress = 0.0
+        laraDiskDiag.log("vfsinit start")
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let r = vfs_init()
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.vfsready = (r == 0 && vfs_isready())
+                laraDiskDiag.log("vfsinit end ok=\(self.vfsready)")
                 if self.vfsready {
                     self.vfsfailed = false
                     self.logmsg("\nvfs ready!\n")
@@ -252,6 +254,7 @@ final class laramgr: ObservableObject {
         sbxattempted = true
         sbxfailed = false
         sbxrunning = true
+        laraDiskDiag.log("sbxescape start")
         
         sbx_setlogcallback(laramgr.sbxlogcallback)
         
@@ -260,6 +263,7 @@ final class laramgr: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sbxready = (r == 0)
+                laraDiskDiag.log("sbxescape end ok=\(self.sbxready)")
                 if self.sbxready {
                     self.sbxfailed = false
                     self.logmsg("\nsandbox escape ready!\n")
@@ -706,6 +710,7 @@ final class laramgr: ObservableObject {
         rcrunning = true
         rcLastError = nil
         logmsg("initializing remote call on \(process)...")
+        laraDiskDiag.log("rcinit \(process) start")
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
@@ -718,6 +723,7 @@ final class laramgr: ObservableObject {
                 }
                 if self.lifecycleTeardownInFlight || !self.sceneIsActive {
                     self.rcrunning = false
+                    laraDiskDiag.log("rcinit \(process) cancelled")
                     if let proc {
                         self.cleanupQueue.async { proc.destroy() }
                     }
@@ -726,6 +732,7 @@ final class laramgr: ObservableObject {
                 }
                 self.sbProc = proc
                 let success = proc != nil
+                laraDiskDiag.log("rcinit \(process) end ok=\(success)")
                 if success, let proc {
                     self.logmsg("remote call initialized on \(process)")
                     self.rcLastError = nil
