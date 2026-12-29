@@ -147,6 +147,11 @@ bool lara_snow(bool enabled, double flakes, double speed, uint32_t rgb) {
 // edits, across SpringBoard targets or after a layout change.
 typedef bool (^IconVisitor)(uint64_t layer, unsigned index, double x);
 
+static bool tl_page_seen(uint64_t page, const uint64_t *pages, int count) {
+    for (int i = 0; i < count; i++) if (pages[i] == page) return true;
+    return false;
+}
+
 static bool visitIcons(bool includeDock, bool needPosition, IconVisitor visit) {
     uint64_t manager = iconManager();
     uint64_t root = rootFolder(manager);
@@ -157,26 +162,56 @@ static bool visitIcons(bool includeDock, bool needPosition, IconVisitor visit) {
         folder = r_msg2_main(root, "rootFolderView", 0, 0, 0, 0);
     if (!folder && r_responds(root, "contentView"))
         folder = r_msg2_main(root, "contentView", 0, 0, 0, 0);
-    if (!r_responds(folder, "iconListViews")) return false;
-    uint64_t lists = r_msg2_main_retained(folder, "iconListViews");
-    if (!lists) return false;
     uint64_t pages[66];
     uint64_t listClass = r_class("SBIconListView"), iconClass = r_class("SBIconView");
-    int count = listClass ? r_array_items_of_class(lists, listClass, pages, 65) : 0;
-    bool ok = iconClass && count > 0 && count <= 64;
+    if (!iconClass || !listClass) return false;
+    int count = 0;
+    uint64_t lists = r_is_objc_ptr(folder) && r_responds(folder, "iconListViews")
+        ? r_msg2_main_retained(folder, "iconListViews") : 0;
+    if (lists) {
+        uint64_t tmp[65] = {0};
+        int n = r_array_items_of_class(lists, listClass, tmp, 65);
+        for (int i = 0; i < n && i < 65 && count < 64; i++) {
+            if (r_is_objc_ptr(tmp[i]) && !tl_page_seen(tmp[i], pages, count))
+                pages[count++] = tmp[i];
+        }
+    }
+    // iconListViewAtIndex: is authoritative for every home page, including
+    // off-screen pages that iconListViews can omit.
+    if (r_responds_main(root, "iconListViewCount") &&
+        r_responds_main(root, "iconListViewAtIndex:")) {
+        uint64_t pageCount = r_msg2_main(root, "iconListViewCount", 0, 0, 0, 0);
+        if (pageCount > 64) pageCount = 64;
+        for (uint64_t i = 0; i < pageCount && count < 64; i++) {
+            uint64_t page = r_msg2_main(root, "iconListViewAtIndex:", i, 0, 0, 0);
+            if (!r_is_objc_ptr(page) || tl_page_seen(page, pages, count)) continue;
+            if ((r_msg2_main(page, "isKindOfClass:", listClass, 0, 0, 0) & 0xff) == 0) continue;
+            pages[count++] = page;
+        }
+    }
+    bool ok = count > 0 && count <= 64;
     uint64_t dock = 0;
     if (ok && r_responds(manager, "dockListView"))
         dock = r_msg2_main_retained(manager, "dockListView");
     if (dock && includeDock) pages[count++] = dock;
+    if (lists) r_release(lists);
 
     unsigned visited = 0;
     for (int i = 0; ok && i < count; ++i) {
         if (pages[i] == dock && (!includeDock || i != count - 1)) continue;
         uint64_t subs = r_msg2_main_retained(pages[i], "subviews");
-        if (!subs) { ok = false; break; }
         uint64_t icons[257];
-        int n = r_array_items_of_class(subs, iconClass, icons, 257);
-        ok = n >= 0 && n <= 256;
+        int n = subs ? r_array_items_of_class(subs, iconClass, icons, 257) : 0;
+        if (subs) r_release(subs);
+        if (n == 0 && r_responds_main(pages[i], "layoutIconsNow")) {
+            // Off-screen pages may not have built their icon views yet.
+            r_msg2_main(pages[i], "layoutIconsNow", 0, 0, 0, 0);
+            subs = r_msg2_main_retained(pages[i], "subviews");
+            n = subs ? r_array_items_of_class(subs, iconClass, icons, 257) : 0;
+            if (subs) r_release(subs);
+        }
+        if (n == 0) continue;
+        ok = n > 0 && n <= 256;
         CGRect bounds = CGRectZero;
         if (ok && n && needPosition)
             ok = r_msg2_main_struct_ret(pages[i], "bounds", &bounds, sizeof(bounds),
@@ -194,10 +229,8 @@ static bool visitIcons(bool includeDock, bool needPosition, IconVisitor visit) {
             ok = layer && visit(layer, visited, x);
             if (ok) ++visited;
         }
-        r_release(subs);
     }
     r_release(dock);
-    r_release(lists);
     ch_logf("[Tweak Loader] Updated %u icons%s\n", visited, ok ? "" : " (partial)");
     return ok && visited > 0;
 }

@@ -427,52 +427,70 @@ static uint64_t gl_snapshot_for_view(uint64_t view,
     return snapshot;
 }
 
-static uint64_t gl_overlay_for_list_view(uint64_t listView, GL_CGRect *overlayFrameOut)
+static uint64_t gl_overlay_in_host(uint64_t host, GL_CGRect frame, GL_CGRect *overlayFrameOut)
 {
-    uint64_t window = gl_view_window(listView);
-    if (!r_is_objc_ptr(window)) { ch_logf("[GRAVITY] overlay: listView has no window\n"); return 0; }
-
-    GL_CGRect listBounds;
-    GL_CGRect overlayFrame;
-    GL_CGRect windowBounds;
-    if (!gl_get_rect(listView, "bounds", &listBounds) || !gl_rect_valid(listBounds)) {
-        ch_logf("[GRAVITY] overlay: listView bounds invalid\n"); return 0;
-    }
-    if (!gl_get_rect(window, "bounds", &windowBounds) || !gl_rect_valid(windowBounds)) {
-        ch_logf("[GRAVITY] overlay: window bounds invalid\n"); return 0;
-    }
-    if (!gl_convert_rect_to_view(listView, listBounds, window, &overlayFrame) ||
-        !gl_rect_valid(overlayFrame)) {
-        ch_logf("[GRAVITY] overlay: convertRect failed list=%.0fx%.0f\n", listBounds.w, listBounds.h);
-        return 0;
-    }
-
-    GL_CGRect clippedFrame = gl_rect_intersection(overlayFrame, windowBounds);
-    if (!gl_rect_valid(clippedFrame) || clippedFrame.w < overlayFrame.w * 0.5) {
-        ch_logf("[GRAVITY] overlay: clipped frame invalid %.0fx%.0f\n", clippedFrame.w, clippedFrame.h);
-        return 0;
-    }
-    overlayFrame = clippedFrame;
-
-    uint64_t overlay = gl_view_with_frame(overlayFrame);
-    if (!r_is_objc_ptr(overlay)) { ch_logf("[GRAVITY] overlay: UIView initWithFrame failed\n"); return 0; }
+    if (!r_is_objc_ptr(host) || !gl_rect_valid(frame)) return 0;
+    uint64_t overlay = gl_view_with_frame(frame);
+    if (!r_is_objc_ptr(overlay)) return 0;
     gl_set_integer(overlay, "setTag:", kGravityLiteOverlayTag);
     gl_set_bool(overlay, "setClipsToBounds:", true);
     gl_set_bool(overlay, "setUserInteractionEnabled:", false);
-    r_msg2_main(window, "addSubview:", overlay, 0, 0, 0);
-    if (overlayFrameOut) *overlayFrameOut = overlayFrame;
+    r_msg2_main(host, "addSubview:", overlay, 0, 0, 0);
+    if (overlayFrameOut) *overlayFrameOut = frame;
     return overlay;
+}
+
+static uint64_t gl_overlay_for_list_view(uint64_t listView, GL_CGRect *overlayFrameOut)
+{
+    GL_CGRect listBounds;
+    if (!r_is_objc_ptr(listView) || !gl_get_rect(listView, "bounds", &listBounds) ||
+        !gl_rect_valid(listBounds)) {
+        ch_logf("[GRAVITY] overlay: listView bounds invalid\n");
+        return 0;
+    }
+
+    // Off-screen pages are laid out outside the window bounds. Put their
+    // overlay on the page's superview at the list view frame so it scrolls
+    // with the page instead of failing the window-clipped check or sitting
+    // off-screen forever.
+    uint64_t superview = gl_safe_msg(listView, "superview", 0, 0, 0, 0);
+    GL_CGRect pageFrame = {0};
+    bool havePageFrame = r_is_objc_ptr(superview) &&
+        ((gl_convert_rect_to_view(listView, listBounds, superview, &pageFrame) &&
+          gl_rect_valid(pageFrame)) ||
+         (gl_get_rect(listView, "frame", &pageFrame) && gl_rect_valid(pageFrame)));
+
+    uint64_t window = gl_view_window(listView);
+    GL_CGRect windowBounds;
+    GL_CGRect overlayFrame;
+    if (r_is_objc_ptr(window) &&
+        gl_get_rect(window, "bounds", &windowBounds) && gl_rect_valid(windowBounds) &&
+        gl_convert_rect_to_view(listView, listBounds, window, &overlayFrame) &&
+        gl_rect_valid(overlayFrame)) {
+        GL_CGRect clippedFrame = gl_rect_intersection(overlayFrame, windowBounds);
+        if (gl_rect_valid(clippedFrame) && clippedFrame.w >= overlayFrame.w * 0.5 &&
+            clippedFrame.h >= overlayFrame.h * 0.5) {
+            uint64_t overlay = gl_overlay_in_host(window, clippedFrame, overlayFrameOut);
+            if (r_is_objc_ptr(overlay)) return overlay;
+        }
+    }
+    if (havePageFrame) {
+        uint64_t overlay = gl_overlay_in_host(superview, pageFrame, overlayFrameOut);
+        if (r_is_objc_ptr(overlay)) return overlay;
+    }
+
+    // Last resort: still create a local overlay inside the list view.
+    if (pageFrame.w <= 1.0 || pageFrame.h <= 1.0) pageFrame = listBounds;
+    ch_logf("[GRAVITY] overlay: using local list-view overlay %.0fx%.0f\n",
+            pageFrame.w, pageFrame.h);
+    return gl_overlay_in_host(listView, (GL_CGRect){0, 0, listBounds.w, listBounds.h},
+                              overlayFrameOut);
 }
 
 static uint64_t gl_overlay_for_list_view_ios26_legacy(uint64_t listView, GL_CGRect *overlayFrameOut)
 {
     uint64_t window = gl_view_window(listView);
-    if (!r_is_objc_ptr(window)) {
-        // Direct-window fallback passes a UIWindow as the root; a UIWindow's
-        // -window can be nil/itself depending on iOS version, so use it as
-        // the overlay host directly.
-        window = listView;
-    }
+    if (!r_is_objc_ptr(window)) window = listView;
     if (!r_is_objc_ptr(window)) return 0;
 
     GL_CGRect listBounds;
@@ -482,10 +500,25 @@ static uint64_t gl_overlay_for_list_view_ios26_legacy(uint64_t listView, GL_CGRe
     }
     if (listView == window) {
         overlayFrame = listBounds;
-    } else if (!gl_convert_rect_to_view(listView, listBounds, window, &overlayFrame) ||
-               !gl_rect_valid(overlayFrame)) {
-        ch_logf("[GRAVITY] live overlay: convertRect failed\n");
-        return 0;
+    } else {
+        uint64_t superview = gl_safe_msg(listView, "superview", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(superview) ||
+            !gl_convert_rect_to_view(listView, listBounds, superview, &overlayFrame) ||
+            !gl_rect_valid(overlayFrame)) {
+            if (!gl_convert_rect_to_view(listView, listBounds, window, &overlayFrame) ||
+                !gl_rect_valid(overlayFrame)) {
+                ch_logf("[GRAVITY] live overlay: convertRect failed\n");
+                return 0;
+            }
+            superview = window;
+        }
+        uint64_t overlay = gl_view_with_frame(overlayFrame);
+        if (!r_is_objc_ptr(overlay)) { ch_logf("[GRAVITY] live overlay: UIView init failed\n"); return 0; }
+        gl_set_bool(overlay, "setClipsToBounds:", true);
+        gl_set_bool(overlay, "setUserInteractionEnabled:", false);
+        r_msg2_main(superview, "addSubview:", overlay, 0, 0, 0);
+        if (overlayFrameOut) *overlayFrameOut = overlayFrame;
+        return overlay;
     }
 
     uint64_t overlay = gl_view_with_frame(overlayFrame);
@@ -761,7 +794,58 @@ static int gl_icon_views_from_list(uint64_t listView, uint64_t iconViewCls,
         }
     }
 
+    if (found == 0 && r_is_objc_ptr(iconViewCls)) {
+        // Off-screen pages can have icon views that are not in the
+        // visibleIconViews cache yet. Build/layout them and walk subviews.
+        if (r_responds_main(listView, "layoutIconsNow")) {
+            r_msg2_main(listView, "layoutIconsNow", 0, 0, 0, 0);
+        }
+        int walked = ch_collect_views_main(listView, iconViewCls, out, cap);
+        if (walked > 0) found = walked;
+    }
     return found;
+}
+
+static int gl_collect_home_list_views(uint64_t ctrl, uint64_t mgr, uint64_t *out, int cap)
+{
+    if (!out || cap <= 0) return 0;
+    uint64_t clsListView = r_class("SBIconListView");
+    if (!r_is_objc_ptr(clsListView)) return 0;
+    int count = 0;
+    uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
+    if (!r_is_objc_ptr(rootFC)) return 0;
+
+    uint64_t folderView = 0;
+    const char *viewSels[] = { "folderView", "rootFolderView", "contentView", "view", NULL };
+    for (int i = 0; viewSels[i] && !r_is_objc_ptr(folderView); i++) {
+        folderView = gl_safe_msg(rootFC, viewSels[i], 0, 0, 0, 0);
+    }
+    if (r_is_objc_ptr(folderView)) {
+        uint64_t lists = gl_safe_msg(folderView, "iconListViews", 0, 0, 0, 0);
+        uint64_t n = gl_array_count(lists);
+        if (n > (uint64_t)cap) n = (uint64_t)cap;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t v = gl_array_object(lists, i);
+            if (!r_is_objc_ptr(v) || gl_ptr_seen(v, out, count)) continue;
+            if ((r_msg2_main(v, "isKindOfClass:", clsListView, 0, 0, 0) & 0xff) == 0) continue;
+            out[count++] = v;
+        }
+    }
+
+    // iconListViewAtIndex: is authoritative and also returns pages that the
+    // folder view's iconListViews array may omit while off-screen.
+    if (r_responds_main(rootFC, "iconListViewCount") &&
+        r_responds_main(rootFC, "iconListViewAtIndex:")) {
+        uint64_t n = r_msg2_main(rootFC, "iconListViewCount", 0, 0, 0, 0);
+        if (n > (uint64_t)cap) n = (uint64_t)cap;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t v = r_msg2_main(rootFC, "iconListViewAtIndex:", i, 0, 0, 0);
+            if (!r_is_objc_ptr(v) || gl_ptr_seen(v, out, count)) continue;
+            if ((r_msg2_main(v, "isKindOfClass:", clsListView, 0, 0, 0) & 0xff) == 0) continue;
+            if (count < cap) out[count++] = v;
+        }
+    }
+    return count;
 }
 
 static bool gl_list_has_icon_views(uint64_t listView, uint64_t iconViewCls)
@@ -1532,7 +1616,10 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         }
 
         uint64_t listViews[LV_CAP] = {0};
-        int count = ch_collect_views_in_windows_main(listViewCls, listViews, LV_CAP);
+        int count = gl_collect_home_list_views(ctrl, mgr, listViews, LV_CAP);
+        if (count <= 0) {
+            count = ch_collect_views_in_windows_main(listViewCls, listViews, LV_CAP);
+        }
         if (count <= 0) {
             uint64_t rootFC = gl_safe_msg(mgr, "rootFolderController", 0, 0, 0, 0);
             if (!r_is_objc_ptr(rootFC)) rootFC = gl_safe_msg(mgr, "_rootFolderController", 0, 0, 0, 0);
@@ -1542,7 +1629,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
             }
         }
 
-        for (int i = 0; i < count && !homeBuilt; i++) {
+        for (int i = 0; i < count; i++) {
             uint64_t listView = listViews[i];
             if (!r_is_objc_ptr(listView)) continue;
             if (gl_ptr_seen(listView, processed, processedCount)) continue;
@@ -1592,27 +1679,40 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         return true;
     }
 
-    uint64_t currentListView = 0;
     bool homeListResolved = false;
     bool homeCaptureLogged = false;
+    uint64_t dockListView = gl_dock_list_view(ctrl, mgr);
+    uint32_t oldCollectSettle = r_settle_us(0);
     for (int attempt = 0; attempt < 3 && !homeBuilt; attempt++) {
         if (attempt > 0) ch_logf("[GRAVITY] Retrying home screen capture (%d/3)...\n", attempt + 1);
-        currentListView = gl_find_home_icon_list_view(ctrl, mgr, iconViewCls, false);
-        if (r_is_objc_ptr(currentListView)) {
+        uint64_t homeViews[64] = {0};
+        int homeCount = gl_collect_home_list_views(ctrl, mgr, homeViews, 64);
+        if (homeCount > 0) {
             homeListResolved = true;
             if (!homeCaptureLogged) {
-                ch_logf("[GRAVITY] Capturing home screen icon snapshots...\n");
+                ch_logf("[GRAVITY] Capturing home screen icon snapshots (%d page(s))...\n", homeCount);
                 homeCaptureLogged = true;
             }
-            if (gl_build_group(groups, currentListView, iconViewCls, config, false, false)) {
-                built++;
-                homeBuilt = true;
+            int capturedPages = 0;
+            for (int i = 0; i < homeCount; i++) {
+                uint64_t listView = homeViews[i];
+                if (!r_is_objc_ptr(listView)) continue;
+                if (r_is_objc_ptr(dockListView) && listView == dockListView) continue;
+                if (gl_build_group(groups, listView, iconViewCls, config, false, false)) {
+                    built++;
+                    homeBuilt = true;
+                    capturedPages++;
+                }
+            }
+            if (capturedPages > 0) {
+                ch_logf("[GRAVITY] Captured %d home page(s)\n", capturedPages);
                 break;
             }
         }
         if (attempt == 0) ch_logf("[GRAVITY] Waiting for home screen icon list/window...\n");
         usleep(100000);
     }
+    r_settle_us(oldCollectSettle);
 
     if (!homeBuilt) {
         // Last-resort direct window capture: collect visible SBIconViews from
@@ -1651,7 +1751,8 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
 
     if (config.includeDock) {
         ch_logf("[GRAVITY] Resolving dock icon list...\n");
-        uint64_t dockListView = gl_dock_list_view_for_path(ctrl, mgr, false);
+        if (!r_is_objc_ptr(dockListView))
+            dockListView = gl_dock_list_view_for_path(ctrl, mgr, false);
         if (r_is_objc_ptr(dockListView)) {
             ch_logf("[GRAVITY] Capturing dock icon snapshots...\n");
             if (gl_build_group(groups, dockListView, iconViewCls, config, true, false)) {

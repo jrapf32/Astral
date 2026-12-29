@@ -581,8 +581,9 @@ bool ch_sbcustomizer_set_home_labels_hidden(bool hidden)
             uint64_t provider = try_msg0(mgr, "listLayoutProvider");
             if (provider) {
                 bool rootOK = set_shows_labels_for_location(provider, "SBIconLocationRoot", false);
+                bool widgetsOK = set_shows_labels_for_location(provider, "SBIconLocationRootWithWidgets", false);
                 bool folderOK = set_shows_labels_for_location(provider, "SBIconLocationFolder", false);
-                configOK = rootOK || folderOK;
+                configOK = rootOK || widgetsOK || folderOK;
             }
         }
     } else {
@@ -595,8 +596,9 @@ bool ch_sbcustomizer_set_home_labels_hidden(bool hidden)
             uint64_t provider = try_msg0(mgr, "listLayoutProvider");
             if (provider) {
                 bool rootOK = set_shows_labels_for_location(provider, "SBIconLocationRoot", true);
+                bool widgetsOK = set_shows_labels_for_location(provider, "SBIconLocationRootWithWidgets", true);
                 bool folderOK = set_shows_labels_for_location(provider, "SBIconLocationFolder", true);
-                configOK = rootOK || folderOK;
+                configOK = rootOK || widgetsOK || folderOK;
             }
         }
     }

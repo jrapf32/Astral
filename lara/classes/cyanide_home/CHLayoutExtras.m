@@ -636,10 +636,28 @@ static int rc_root_page_list_views(uint64_t mgr, uint64_t *out, int cap)
     else if (r_msg(rootFC, selResponds, selLists, 0, 0, 0)) listOwner = rootFC;
     if (!listOwner) return 0;
 
-    uint64_t lists = r_msg2_main_retained(listOwner, "iconListViews");
-    if (!lists) return 0;
-    int n = r_array_items_of_class(lists, clsListView, out, cap);
-    r_release(lists);
+    int n = 0;
+    if (listOwner) {
+        uint64_t lists = r_msg2_main_retained(listOwner, "iconListViews");
+        if (lists) {
+            n = r_array_items_of_class(lists, clsListView, out, cap);
+            r_release(lists);
+        }
+    }
+    // iconListViewAtIndex: is authoritative for every home page, including
+    // off-screen pages that iconListViews can omit.
+    if (n < cap && r_responds_main(rootFC, "iconListViewCount") &&
+        r_responds_main(rootFC, "iconListViewAtIndex:")) {
+        uint64_t count = r_msg2_main(rootFC, "iconListViewCount", 0, 0, 0, 0);
+        if (count > (uint64_t)cap) count = (uint64_t)cap;
+        for (uint64_t i = 0; i < count && n < cap; i++) {
+            uint64_t page = r_msg2_main(rootFC, "iconListViewAtIndex:", i, 0, 0, 0);
+            if (!r_is_objc_ptr(page)) continue;
+            bool duplicate = false;
+            for (int j = 0; j < n; j++) if (out[j] == page) { duplicate = true; break; }
+            if (!duplicate) out[n++] = page;
+        }
+    }
     return n;
 }
 
