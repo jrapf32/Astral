@@ -10,10 +10,8 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject private var mgr: laramgr
-    @ObservedObject private var logger = globallogger
     @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
-    @AppStorage("loggerNoBS") private var loggernobs: Bool = true
     
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
@@ -26,19 +24,21 @@ struct ContentView: View {
                 RCSection
                 ActionsSection
                 DebugSection
-                InlineLogsSection
+                if selectedlogsdisplaymode == .content {
+                    InlineLogSection(logger: globallogger)
+                }
             }
             .navigationTitle("lara")
             .toolbar {
                 if selectedlogsdisplaymode == .toolbar {
                     Button(action: {
-                        mgr.showLogs.toggle()
+                        mgr.showLogs = true
                     }) {
                         Image(systemName: "terminal")
                     }
                 }
                 Button(action: {
-                    showSettings.toggle()
+                    showSettings = true
                 }) {
                     Image(systemName: "gear")
                 }
@@ -288,43 +288,6 @@ struct ContentView: View {
                         }
                     }
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var InlineLogsSection: some View {
-        if selectedlogsdisplaymode == .content {
-            Section {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: loggernobs ? 1 : 8) {
-                        let rows = logger.logs
-                        ForEach(rows.indices, id: \.self) { index in
-                            Text(rows[index])
-                                .font(.system(size: 13, design: .monospaced))
-                                .lineSpacing(1)
-                                .textSelection(.enabled)
-                                .onTapGesture {
-                                    UIPasteboard.general.string = loggernobs
-                                        ? logger.logs.joined(separator: "\n") : rows[index]
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                }
-                        }
-                    }
-                }
-                .frame(height: 250)
-                
-                Button("Copy All") {
-                    UIPasteboard.general.string = logger.logs.joined(separator: "\n\n")
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                }
-                
-                Button("Clear") {
-                    logger.clear()
-                }
-                .foregroundColor(.red)
-            } header: {
-                HeaderLabel(text: "Logs", icon: "terminal")
             }
         }
     }

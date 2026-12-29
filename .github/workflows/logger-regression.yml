@@ -1,0 +1,21 @@
+name: Logger regression
+on:
+  push:
+    branches: [terminus-ios27-copy]
+    paths:
+      - lara/classes/Logger.swift
+      - Tests/LoggerRegression.swift
+      - Tests/run-logger.sh
+      - .github/workflows/logger-regression.yml
+permissions:
+  contents: read
+jobs:
+  logger:
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test console capture and log storage
+        run: sh Tests/run-logger.sh

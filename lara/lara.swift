@@ -42,6 +42,7 @@ struct lara: App {
             toggleka()
         }
         
+        LocalDiagnostics.register()
         globallogger.capture()
     }
     

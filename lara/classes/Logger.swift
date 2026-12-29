@@ -14,7 +14,6 @@
 import Foundation
 import Darwin
 import Combine
-import SwiftUI
 
 let globallogger = Logger()
 
@@ -24,24 +23,29 @@ nonisolated
 class Logger: ObservableObject {
     @Published var logs: [String] = []
 
-    private var lastmessage: String?
+    private var lastMessage: String?
     private var repeatCount = 0
-    private var lastwasdivider = false
-    private var pendingdivider = false
+    private var lastWasDivider = false
+    private var pendingDivider = false
     private let captureQueue = DispatchQueue(label: "lara.console.capture")
     private var reader: DispatchSourceRead?
     private var pendingBytes: [UInt8] = []
     private var truncatedLine = false
     private var ogstdout: Int32 = -1
     private var ogstderr: Int32 = -1
-    // Keep the descriptor valid for the entire write, including partial writes.
-    private let fileLock = NSLock()
-    private var logfileurl: URL?
-    private var logfilehandle: FileHandle?
+    // The file queue exclusively owns the handle. Never wait on it from the UI.
+    private let fileQueue = DispatchQueue(label: "lara.log.files", qos: .utility)
+    private let retryGate = DispatchSemaphore(value: 1)
+    private let clearGate = DispatchSemaphore(value: 1)
+    private let logURL: URL?
+    private var fileHandle: FileHandle?
+    private var writeFailed = false
+    @Published private(set) var fileError: String?
+    @Published private(set) var clearing = false
     private var dividersDisabled: Bool {
         (UserDefaults.standard.object(forKey: "loggerNoBS") as? Bool) ?? true
     }
-    private let ignoredlogsubstrings = [
+    private let ignoredLogSubstrings = [
         "Faulty glyph",
         "outline detected - replacing with a space/null glyph",
         "Gesture:",
@@ -104,15 +108,27 @@ class Logger: ObservableObject {
         "   \"",
     ]
 
-    init() {
-        setuplogfile()
+    init(directory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first) {
+        logURL = directory?.appendingPathComponent("lara.log")
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let header = "lara started: " + formatter.string(from: Date())
+        logs = [header]
+        lastWasDivider = true
+        fileQueue.async { self.resetFile(Data((header + "\n").utf8)) }
+    }
+
+    // The row count alone does not bound a group receiving messages forever.
+    static func displayText(_ text: String) -> String {
+        guard text.utf8.count > 65536 else { return text }
+        return String(decoding: text.utf8.prefix(65536), as: UTF8.self) + " … [truncated]"
     }
 
     // Call these helpers from the main queue with the rest of the display update.
     private func beginGroup() {
-        lastwasdivider = true
-        pendingdivider = false
-        lastmessage = nil
+        lastWasDivider = true
+        pendingDivider = false
+        lastMessage = nil
         repeatCount = 0
     }
 
@@ -122,15 +138,16 @@ class Logger: ObservableObject {
         }
     }
 
-    func log(_ message: String) {
+    func log(_ original: String) {
+        let message = Self.displayText(original)
         DispatchQueue.main.async {
             let grouped = !self.dividersDisabled
-            if grouped && self.pendingdivider {
+            if grouped && self.pendingDivider {
                 self.beginGroup()
             }
-            self.pendingdivider = false
+            self.pendingDivider = false
 
-            if message == self.lastmessage, let index = self.logs.indices.last {
+            if message == self.lastMessage, let index = self.logs.indices.last {
                 // Replace only the counter, preserving preceding lines and multiline messages.
                 var row = self.logs[index]
                 if self.repeatCount > 0 {
@@ -141,19 +158,20 @@ class Logger: ObservableObject {
                 self.logs[index] = row + " (\(self.repeatCount + 1)x)"
             } else {
                 self.repeatCount = 0
-                if grouped && !self.lastwasdivider, let index = self.logs.indices.last {
+                if grouped && !self.lastWasDivider, let index = self.logs.indices.last,
+                   self.logs[index].utf8.count + message.utf8.count < 65536 {
                     self.logs[index] += "\n" + message
                 } else {
                     self.logs.append(message)
                     self.trimRows()
                 }
-                self.lastmessage = message
+                self.lastMessage = message
             }
-            self.lastwasdivider = false
+            self.lastWasDivider = false
         }
 
-        appendtofile([message])
-        emit(message)
+        appendToFile([original])
+        emit(original)
     }
 
     func divider() {
@@ -168,37 +186,37 @@ class Logger: ObservableObject {
         }
         DispatchQueue.main.async {
             self.beginGroup()
-            self.logs.append(message)
+            self.logs.append(Self.displayText(message))
             self.trimRows()
-            self.lastwasdivider = false
-            self.pendingdivider = true
+            self.lastWasDivider = false
+            self.pendingDivider = true
         }
     }
 
     func flushdivider() {
         if dividersDisabled { return }
         DispatchQueue.main.async {
-            if self.pendingdivider { self.beginGroup() }
+            if self.pendingDivider { self.beginGroup() }
         }
     }
 
     func clear() {
+        // Enqueue the reset before returning so a subsequent log cannot be erased.
+        guard clearGate.wait(timeout: .now()) == .success else { return }
         DispatchQueue.main.async {
+            self.clearing = true
             self.logs.removeAll()
-            self.lastwasdivider = false
-            self.pendingdivider = false
-            self.lastmessage = nil
-            self.repeatCount = 0
+            self.beginGroup()
         }
-        fileLock.lock()
-        defer { fileLock.unlock() }
-        if let url = logfileurl {
-            try? logfilehandle?.close()
-            try? "".write(to: url, atomically: true, encoding: .utf8)
-            logfilehandle = try? FileHandle(forWritingTo: url)
-            if let fd = logfilehandle?.fileDescriptor {
-                let flags = fcntl(fd, F_GETFL)
-                if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
+        captureQueue.async {
+            self.pendingBytes.removeAll(keepingCapacity: false)
+            self.truncatedLine = false
+        }
+        fileQueue.async {
+            self.resetFile(Data())
+            DispatchQueue.main.async {
+                self.clearing = false
+                self.clearGate.signal()
             }
         }
     }
@@ -213,7 +231,6 @@ class Logger: ObservableObject {
     func capture() {
         captureQueue.sync {
             guard reader == nil else { return }
-            reopenlogfileondemand()
 
             // Save both destinations before changing either standard descriptor.
             let out = Darwin.dup(STDOUT_FILENO)
@@ -283,11 +300,11 @@ class Logger: ObservableObject {
                 ogstdout = -1
             }
 
-            fileLock.lock()
-            defer { fileLock.unlock() }
-            try? logfilehandle?.synchronize()
-            try? logfilehandle?.close()
-            logfilehandle = nil
+            fileQueue.async {
+                do { try self.fileHandle?.synchronize() }
+                catch { self.reportFileError(error) }
+                self.closeFile()
+            }
         }
     }
 
@@ -301,7 +318,7 @@ class Logger: ObservableObject {
                 + (truncatedLine ? " … [truncated]" : "")
             pendingBytes.removeAll(keepingCapacity: true)
             truncatedLine = false
-            if !shouldignore(text) { lines.append(text) }
+            if !shouldIgnore(text) { lines.append(text) }
         }
 
         // Yield between batches even when a producer writes continuously.
@@ -330,12 +347,12 @@ class Logger: ObservableObject {
             self.trimRows()
             self.beginGroup()
         }
-        appendtofile(batch)
+        appendToFile(batch)
         for line in batch { forward(line) }
     }
 
     private func emit(_ message: String) {
-        guard !shouldignore(message) else { return }
+        guard !shouldIgnore(message) else { return }
         captureQueue.async { self.forward(message) }
     }
 
@@ -353,15 +370,15 @@ class Logger: ObservableObject {
         }
     }
 
-    private func shouldignore(_ message: String) -> Bool {
+    private func shouldIgnore(_ message: String) -> Bool {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return true
         }
-        if isgarbageline(trimmed) {
+        if isGarbageLine(trimmed) {
             return true
         }
-        for fragment in ignoredlogsubstrings {
+        for fragment in ignoredLogSubstrings {
             if message.contains(fragment) {
                 return true
             }
@@ -369,7 +386,7 @@ class Logger: ObservableObject {
         return false
     }
 
-    private func isgarbageline(_ line: String) -> Bool {
+    private func isGarbageLine(_ line: String) -> Bool {
         let allowed = CharacterSet(charactersIn: "0123456789-+|*.:(){}[]/\\_ \t")
         if line.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
             return true
@@ -380,75 +397,77 @@ class Logger: ObservableObject {
         return false
     }
 
-    private func setuplogfile() {
-        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let url = docs.appendingPathComponent("lara.log")
-        logfileurl = url
-        
-        if FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.removeItem(at: url)
-        }
-        
-        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
-            FileAttributeKey.protectionKey: FileProtectionType.none
-        ])
-        
-        logfilehandle = try? FileHandle(forWritingTo: url)
-        try? logfilehandle?.seekToEnd()
-        if let fd = logfilehandle?.fileDescriptor {
-            let flags = fcntl(fd, F_GETFL)
-            if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
-        }
-        
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let separator = "lara started: \(formatter.string(from: Date()))"
-        self.logs = [separator]
-        self.lastwasdivider = true
-        
-        if let data = (separator + "\n").data(using: .utf8) {
-            try? logfilehandle?.write(contentsOf: data)
-            try? logfilehandle?.synchronize()
+    private func closeFile() {
+        defer { fileHandle = nil }
+        do { try fileHandle?.close() }
+        catch { reportFileError(error) }
+    }
+
+    private func reportFileError(_ error: Error) {
+        writeFailed = true
+        let message = error.localizedDescription
+        DispatchQueue.main.async {
+            if self.fileError != message { self.fileError = message }
         }
     }
 
-    private func reopenlogfileondemand() {
-        fileLock.lock()
-        defer { fileLock.unlock() }
-        if logfilehandle != nil { return }
-        guard let url = logfileurl else { return }
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
-                FileAttributeKey.protectionKey: FileProtectionType.none
-            ])
-        }
-        logfilehandle = try? FileHandle(forWritingTo: url)
-        try? logfilehandle?.seekToEnd()
-        if let fd = logfilehandle?.fileDescriptor {
-            let flags = fcntl(fd, F_GETFL)
-            if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_APPEND) }
-        }
+    private func markFileReady() {
+        writeFailed = false
+        DispatchQueue.main.async { self.fileError = nil }
     }
 
-    private func appendtofile(_ lines: [String]) {
-        let filtered = lines.filter { !shouldignore($0) }
-        guard !filtered.isEmpty else { return }
-        let text = filtered.joined(separator: "\n") + "\n"
-        if let data = text.data(using: .utf8) {
-            fileLock.lock()
-            defer { fileLock.unlock() }
-            guard let handle = logfilehandle else { return }
-            let fd = handle.fileDescriptor
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var off = 0
-                while off < raw.count {
-                    let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
-                    if n < 0 && errno == EINTR { continue }
-                    if n <= 0 { break }
-                    off += n
+    private func resetFile(_ contents: Data) {
+        closeFile()
+        do {
+            guard let url = logURL else { throw CocoaError(.fileNoSuchFile) }
+            try contents.write(to: url, options: .atomic)
+            self.markFileReady()
+        } catch { reportFileError(error) }
+    }
+
+    func retryFile() {
+        guard retryGate.wait(timeout: .now()) == .success else { return }
+        fileQueue.async {
+            defer { self.retryGate.signal() }
+            do {
+                guard let url = self.logURL else { throw CocoaError(.fileNoSuchFile) }
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    try Data().write(to: url, options: .withoutOverwriting)
                 }
+                self.closeFile()
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.seekToEnd()
+                self.fileHandle = handle
+                self.markFileReady()
+            } catch { self.reportFileError(error) }
+        }
+    }
+
+    private func appendToFile(_ lines: [String]) {
+        let filtered = lines.filter { !shouldIgnore($0) }
+        guard !filtered.isEmpty else { return }
+        fileQueue.async {
+            do {
+                guard let url = self.logURL else { throw CocoaError(.fileNoSuchFile) }
+                if self.fileHandle == nil {
+                    let handle = try FileHandle(forWritingTo: url)
+                    try handle.seekToEnd()
+                    self.fileHandle = handle
+                }
+                let data = Data((filtered.joined(separator: "\n") + "\n").utf8)
+                try self.fileHandle?.write(contentsOf: data)
+                if self.writeFailed { self.markFileReady() }
+            } catch {
+                self.closeFile()
+                self.reportFileError(error)
             }
         }
     }
+
+    #if LOGGER_REGRESSION_TESTS
+    func waitForWrites() {
+        captureQueue.sync {}
+        fileQueue.sync {}
+    }
+    #endif
 }
