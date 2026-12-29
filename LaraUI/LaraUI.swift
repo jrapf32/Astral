@@ -508,3 +508,5 @@ public func screentime_disable(_ agent: Bool, _ usage: Bool, _ homed: Bool, _ fa
 public func screentime_enable() -> Bool {
     return false
 }
+
+public func ota_set_disabled(_ disabled: Bool) -> Bool { false }
