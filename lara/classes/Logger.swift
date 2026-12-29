@@ -101,39 +101,47 @@ class Logger: ObservableObject {
         setuplogfile()
     }
 
+    // Call these helpers from the main queue with the rest of the display update.
+    private func beginGroup() {
+        lastwasdivider = true
+        pendingdivider = false
+        lastmessage = nil
+        repeatCount = 0
+    }
+
+    private func trimRows() {
+        if logs.count > 4000 {
+            logs.removeFirst(logs.count - 4000)
+        }
+    }
+
     func log(_ message: String) {
         DispatchQueue.main.async {
-            let dividersEnabled = !UserDefaults.standard.bool(forKey: self.nobullshitkey)
-            if dividersEnabled && self.pendingdivider {
-                self.divider()
-                self.pendingdivider = false
-            } else if !dividersEnabled {
-                self.pendingdivider = false
-                self.lastwasdivider = false
+            let grouped = !UserDefaults.standard.bool(forKey: self.nobullshitkey)
+            if grouped && self.pendingdivider {
+                self.beginGroup()
             }
+            self.pendingdivider = false
 
-            if message == self.lastmessage {
-                self.repeatCount += 1
-                if let lastIndex = self.logs.indices.last {
-                    self.logs[lastIndex] = "\(message) (\(self.repeatCount + 1)x)"
+            if message == self.lastmessage, let index = self.logs.indices.last {
+                // Replace only the counter, preserving preceding lines and multiline messages.
+                var row = self.logs[index]
+                if self.repeatCount > 0 {
+                    let suffix = " (\(self.repeatCount + 1)x)"
+                    if row.hasSuffix(suffix) { row.removeLast(suffix.count) }
                 }
+                self.repeatCount += 1
+                self.logs[index] = row + " (\(self.repeatCount + 1)x)"
             } else {
                 self.repeatCount = 0
-                if dividersEnabled {
-                    if self.lastwasdivider || self.logs.isEmpty {
-                        self.logs.append(message)
-                    } else {
-                        self.logs[self.logs.count - 1] += "\n" + message
-                    }
+                if grouped && !self.lastwasdivider, let index = self.logs.indices.last {
+                    self.logs[index] += "\n" + message
                 } else {
                     self.logs.append(message)
+                    self.trimRows()
                 }
                 self.lastmessage = message
-                if self.logs.count > 4000 {
-                    self.logs.removeFirst(self.logs.count - 4000)
-                }
             }
-
             self.lastwasdivider = false
         }
 
@@ -143,41 +151,27 @@ class Logger: ObservableObject {
 
     func divider() {
         if UserDefaults.standard.bool(forKey: nobullshitkey) { return }
-        DispatchQueue.main.async {
-            self.lastwasdivider = true
-            self.lastmessage = nil
-            self.repeatCount = 0
-        }
+        DispatchQueue.main.async { self.beginGroup() }
     }
-    
+
     func enclosedlog(_ message: String) {
         if UserDefaults.standard.bool(forKey: nobullshitkey) {
             log(message)
             return
         }
         DispatchQueue.main.async {
-            if !self.lastwasdivider && !self.logs.isEmpty {
-                self.divider()
-            }
-            
-            if self.lastwasdivider || self.logs.isEmpty {
-                self.logs.append(message)
-            } else {
-                self.logs[self.logs.count - 1] += "\n" + message
-            }
-            
+            self.beginGroup()
+            self.logs.append(message)
+            self.trimRows()
             self.lastwasdivider = false
             self.pendingdivider = true
         }
     }
-    
+
     func flushdivider() {
         if UserDefaults.standard.bool(forKey: nobullshitkey) { return }
         DispatchQueue.main.async {
-            if self.pendingdivider {
-                self.divider()
-                self.pendingdivider = false
-            }
+            if self.pendingdivider { self.beginGroup() }
         }
     }
 
@@ -260,11 +254,12 @@ class Logger: ObservableObject {
         panding = lines.removeLast()
         if !lines.isEmpty {
             let filtered = lines.filter { !shouldignore($0) }
+            guard !filtered.isEmpty else { return }
             DispatchQueue.main.async {
                 self.logs.append(contentsOf: filtered)
-                if self.logs.count > 4000 {
-                    self.logs.removeFirst(self.logs.count - 4000)
-                }
+                self.trimRows()
+                // Captured output must not become the target of a prior repeat count.
+                self.beginGroup()
             }
             appendtofile(filtered)
             for line in filtered {
