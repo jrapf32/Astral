@@ -336,7 +336,26 @@ public var sbProc: SBProcStub? = SBProcStub()
     }
 
     public func rcinitDaemon() {}
+    public func rcinit() {}
+    public func rccall(_ sel: String, _ args: [Any] = []) -> Any? { nil }
+    public func vfsread(_ path: String) -> Data? { nil }
+    public func getplistvalue(path: String, key: String) -> (ok: Bool, value: Any?) { (false, nil) }
+    public func fileExists(_ path: String) -> Bool { false }
+    public func removeItem(_ path: String) -> Bool { false }
+    public func apfsown(_ path: String) -> Bool { false }
+    public func sbxissuetoken(_ path: String) -> Bool { false }
+
+    @Published public var sceneTransitioning = false
+    @Published public var dsfailed = false
+    @Published public var dsattempted = false
+    @Published public var showLogs = false
+    public var fontpath = ""
+    public var monofontpath = ""
+    public var italicfontpath = ""
+    public var ytProc: SBProcStub? = nil
+    public var PPHelper: Any? = nil
 }
+
 
 
 extension UIDevice {
