@@ -2,7 +2,7 @@ import SwiftUI
 
 private struct PreviewNotice: View {
     var body: some View {
-        Label("Simulation only. These controls use sample data and never change your device.", systemImage: "eye")
+        Label("This will attempt the real Terminus kernel exploit on iOS 27.0-27.2.1.", systemImage: "exclamationmark.triangle")
             .font(.footnote).foregroundStyle(.secondary)
     }
 }
@@ -19,11 +19,11 @@ struct RunPreview: View {
                 VStack(spacing: 14) {
                     Image(systemName: percent == 100 ? "checkmark.circle.fill" : "play.circle.fill")
                         .font(.system(size: 52)).foregroundStyle(Color.accentColor)
-                    Text(running ? "Running demo…" : percent == 100 ? "Simulation complete" : "Ready to preview")
+                    Text(running ? "Running Terminus…" : percent == 100 ? "Exploit complete" : "Ready")
                         .font(.headline)
                     ProgressView(value: Double(percent), total: 100)
                     Text("\(percent)%").monospacedDigit().font(.caption)
-                    Button(running ? "Cancel" : percent == 100 ? "Reset" : "Run Exploit Preview") {
+                    Button(running ? "Cancel" : percent == 100 ? "Reset" : "Run Exploit") {
                         if running || percent == 100 {
                             running = false
                             percent = 0
@@ -34,7 +34,7 @@ struct RunPreview: View {
                 }.padding(.vertical).frame(maxWidth: .infinity)
             }
             Section("Kernel Read Write") {
-                LabeledContent("Status", value: "Simulation only")
+                LabeledContent("Status", value: ds_is_terminus_active() ? "Active" : "Not run")
                 LabeledContent("Kernelcache", value: "Sample")
                 LabeledContent("System", value: "Offline")
                 LabeledContent("VFS", value: "Offline")
@@ -45,13 +45,18 @@ struct RunPreview: View {
         }
         .task(id: running) {
             guard running else { return }
-            for step in 1...40 {
-                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
-                guard running, !Task.isCancelled else { return }
-                percent = step * 100 / 40
-            }
+            percent = 10
+            let result = await Task.detached {
+                ds_set_kernel_backend(1) // force Terminus for iOS 27
+                return ds_run()
+            }.value
+            percent = 100
             running = false
-            studio.record("Finished Run screen simulation")
+            if result == 0 {
+                studio.record("Terminus exploit succeeded")
+            } else {
+                studio.record("Terminus exploit failed with code \(result)", .error)
+            }
         }
         .onDisappear { if running { running = false; percent = 0 } }
     }

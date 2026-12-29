@@ -18,9 +18,6 @@ typedef NS_ENUM(NSInteger, KRWStatus) {
 typedef struct {
     uint64_t kernelSlide;
     uint64_t kernelBase;
-    // Unslid address of the kernel's SMR/PID hash descriptor derived from the
-    // exact kernelcache. Add kernelSlide for the live kernel address.
-    uint64_t pidHashDescriptor;
 } KRWInfo;
 
 /// Initializes one process-wide kernel read/write session. Terminus selects

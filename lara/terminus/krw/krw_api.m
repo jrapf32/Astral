@@ -235,7 +235,6 @@ KRWInfo krw_info(void) {
         if (!gContext.primitiveActive) return info;
         info.kernelSlide = gContext.slide;
         info.kernelBase = gContext.runtimeKernelBase;
-        info.pidHashDescriptor = gContext->_target.socketPIDHashDescriptor;
         return info;
     } @finally {
         [lock unlock];

@@ -57,12 +57,14 @@ kernel writes. It restores the cache before it returns. The public API in
 read and one buffer write. Buffer operations accept unaligned ranges across
 kernel pages. The caller supplies a mapped kernel address.
 
-Compatible 39-bit targets use ANE during `krw_init` to inspect the process,
-page tables and socket, then create a persistent socket carrier. Terminus
-closes the temporary read session and waits for ANE to stop. Each later socket
-operation copies at most eight bytes within one 16 KiB kernel page. Writes use
-readback and attempt restoration on failure. `krw_deinit` restores the socket
-queue and releases the sockets, mapping and locked page.
+Supported 39-bit and 42-bit targets use ANE during `krw_init` to inspect the
+process, page tables and socket, then create a persistent socket carrier.
+Terminus closes the temporary read session and waits for ANE to stop. Each
+later socket operation copies at most eight bytes within one 16 KiB kernel
+page. Writes use readback and attempt restoration on failure. The 42-bit path
+preserves each live pointer's four-bit memory tag and refuses RemoteCall if the
+socket did not become active. `krw_deinit` restores the socket queue and
+releases the sockets, mapping and locked page.
 
 An iPhone 11 Pro Max on `24B156` passed cold and same-boot cached launches,
 socket read/write activation and background cleanup without a device profile.
@@ -85,6 +87,14 @@ closes the sockets, and unlocks and unmaps the page.
 
 `Demo` contains a SpringBoard remote-call demonstration built on
 Terminus. It installs an animated overlay that remains active after Demo exits.
+It resolves the process, task, thread, IPC and exception-action layout from the
+exact kernel and live kernel objects. The 42-bit path uses only the socket after
+initialization. Before exit, it calls XNU again with a null exception port and
+verifies that every selected action entry has a zero port.
+
+An iPhone 18 Pro on `24A446` passed the socket-only `getpid` call twice on one
+boot, then passed the full overlay call. SpringBoard kept the same process ID,
+the handler entries cleared, and no new panic followed the completed runs.
 Reboot before retrying if `Documents/bulk_session.open` survives a run.
 
 ## KASLR slide recovery

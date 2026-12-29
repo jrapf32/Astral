@@ -14,6 +14,15 @@ SDKROOT = "iphoneos";
 SWIFT_VERSION = "5.0";
 CLANG_ENABLE_MODULES = "YES";
 SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+SWIFT_OBJC_BRIDGING_HEADER = "LaraUI/LaraUI-Bridging-Header.h";
+CODE_SIGN_ENTITLEMENTS = "Config/lara.entitlements";
+HEADER_SEARCH_PATHS = (
+    "$(SRCROOT)/lara/kexploit",
+    "$(SRCROOT)/lara/kexploit/TaskRop",
+    "$(SRCROOT)/lara/kexploit/pe",
+    "$(SRCROOT)/lara/terminus/krw",
+    "$(SRCROOT)/lara/terminus/kaslr",
+);
 };
 };
 000000000000000000000002 = {
@@ -25,6 +34,15 @@ SDKROOT = "iphoneos";
 SWIFT_VERSION = "5.0";
 CLANG_ENABLE_MODULES = "YES";
 SWIFT_OPTIMIZATION_LEVEL = "-O";
+SWIFT_OBJC_BRIDGING_HEADER = "LaraUI/LaraUI-Bridging-Header.h";
+CODE_SIGN_ENTITLEMENTS = "Config/lara.entitlements";
+HEADER_SEARCH_PATHS = (
+    "$(SRCROOT)/lara/kexploit",
+    "$(SRCROOT)/lara/kexploit/TaskRop",
+    "$(SRCROOT)/lara/kexploit/pe",
+    "$(SRCROOT)/lara/terminus/krw",
+    "$(SRCROOT)/lara/terminus/kaslr",
+);
 };
 };
 000000000000000000000003 = {

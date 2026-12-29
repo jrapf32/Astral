@@ -304,8 +304,7 @@ static RC_SBIconImageInfo rc_scaled_icon_info_for_location(uint64_t provider, ui
     NSDictionary *rec = rc_icon_info_load_v2(locKey);
     RC_SBIconImageInfo cur = {0}, native = {0}, applied = {0}, prev = {0}, savedNative = {0};
     RC_SBIconImageInfo expected = rc_expected_native_icon_info();
-    bool curOK = cfg && r_responds(cfg, "iconImageInfo") &&
-                 rc_read_icon_info(cfg, &cur);
+    bool curOK = cfg && rc_read_icon_info(cfg, &cur);
     bool haveSavedNative = rec && rc_info_from_array(rec[@"native"], &savedNative);
     bool savedVerified = haveSavedNative && [rec[@"verified"] boolValue];
     bool haveApplied = rec && rc_info_from_array(rec[@"applied"], &applied);
@@ -619,7 +618,7 @@ static int rc_root_page_list_views(uint64_t mgr, uint64_t *out, int cap)
     for (int i = 0; kFolderViewSels[i] && !folderView; i++) {
         uint64_t sel = r_sel(kFolderViewSels[i]);
         if (sel && r_msg(rootFC, selResponds, sel, 0, 0, 0))
-            folderView = r_msg_main(rootFC, sel, 0, 0, 0, 0);
+            folderView = r_msg(rootFC, sel, 0, 0, 0, 0);
     }
     uint64_t listOwner = 0;
     if (folderView && r_msg(folderView, selResponds, selLists, 0, 0, 0)) listOwner = folderView;
@@ -1057,55 +1056,91 @@ static void rc_insets_to_defaults(NSString *key, const RC_UIEdgeInsets *i)
 }
 
 // The sticky layout configuration exposes its icon geometry and insets as
-// plain struct ivars. Reading them through the main-thread NSInvocation path
-// costs ~20 RemoteCall round trips per field; direct remote ivar reads need a
-// one-time offset lookup per class, then just the already-mapped shmem page.
+// plain struct ivars. Resolve offsets once per class and cache the class for
+// each config object so repeated reads cost zero RemoteCalls.
+#define RC_CONFIG_CACHE_MAX 8
+#define RC_CLASS_IVAR_CACHE_MAX 4
 typedef struct {
+    uint64_t gen;
+    uint64_t cfg;
+    uint64_t cls;
+} RCConfigEntry;
+typedef struct {
+    uint64_t gen;
     uint64_t cls;
     int64_t iconOff;
     int64_t insetsOff;
-} RCConfigIvarCache;
-static RCConfigIvarCache gConfigIvars;
+    bool resolved;
+    bool setterChecked;
+    bool setterOK;
+} RCClassIvars;
+static RCConfigEntry gConfigEntries[RC_CONFIG_CACHE_MAX];
+static int gConfigNext = 0;
+static RCClassIvars gClassIvars[RC_CLASS_IVAR_CACHE_MAX];
+static int gClassIvarsNext = 0;
 
 static bool rc_resolve_ivar_offset(uint64_t cls, const char *name, int64_t *out)
 {
     if (!out) return false;
-    uint64_t nameBuf = r_alloc_str(name);
-    if (!nameBuf) return false;
-    uint64_t ivar = r_dlsym_call(R_TIMEOUT, "class_getInstanceVariable",
-                                 cls, nameBuf, 0, 0, 0, 0, 0, 0);
-    r_free(nameBuf);
-    if (!ivar) return false;
-    uint64_t off = r_dlsym_call(R_TIMEOUT, "ivar_getOffset",
-                                ivar, 0, 0, 0, 0, 0, 0, 0);
+    uint64_t off = r_class_get_ivar_offset(cls, name);
     if (off == 0 || off > 0x10000) return false;
     *out = (int64_t)off;
     return true;
 }
 
-static bool rc_config_ivar_offsets(uint64_t cfg)
+static uint64_t rc_config_class(uint64_t cfg)
 {
-    uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", cfg, 0, 0, 0, 0, 0, 0, 0);
-    if (!cls) return false;
-    if (gConfigIvars.cls == cls) {
-        return gConfigIvars.iconOff > 0 || gConfigIvars.insetsOff > 0;
+    if (!r_is_objc_ptr(cfg)) return 0;
+    uint64_t gen = remote_call_current_process_generation();
+    for (int i = 0; i < RC_CONFIG_CACHE_MAX; i++) {
+        if (gConfigEntries[i].gen == gen && gConfigEntries[i].cfg == cfg)
+            return gConfigEntries[i].cls;
     }
-    RCConfigIvarCache next = { .cls = cls, .iconOff = 0, .insetsOff = 0 };
+    uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", cfg, 0, 0, 0, 0, 0, 0, 0);
+    if (!cls) return 0;
+    int slot = -1;
+    for (int i = 0; i < RC_CONFIG_CACHE_MAX; i++) {
+        if (gConfigEntries[i].gen != gen || gConfigEntries[i].cfg == 0) { slot = i; break; }
+    }
+    if (slot < 0) { slot = gConfigNext; gConfigNext = (gConfigNext + 1) % RC_CONFIG_CACHE_MAX; }
+    gConfigEntries[slot] = (RCConfigEntry){ .gen = gen, .cfg = cfg, .cls = cls };
+    return cls;
+}
+
+static RCClassIvars *rc_class_ivars_for(uint64_t cls)
+{
+    if (!cls) return NULL;
+    uint64_t gen = remote_call_current_process_generation();
+    for (int i = 0; i < RC_CLASS_IVAR_CACHE_MAX; i++) {
+        if (gClassIvars[i].gen == gen && gClassIvars[i].cls == cls &&
+            gClassIvars[i].resolved) return &gClassIvars[i];
+    }
+    int slot = -1;
+    for (int i = 0; i < RC_CLASS_IVAR_CACHE_MAX; i++) {
+        if (gClassIvars[i].gen != gen || gClassIvars[i].cls == 0) { slot = i; break; }
+    }
+    if (slot < 0) { slot = gClassIvarsNext; gClassIvarsNext = (gClassIvarsNext + 1) % RC_CLASS_IVAR_CACHE_MAX; }
+    RCClassIvars *entry = &gClassIvars[slot];
+    memset(entry, 0, sizeof(*entry));
+    entry->gen = gen;
+    entry->cls = cls;
+    entry->resolved = true;
     static const char *const iconNames[] = { "_iconImageInfo", "iconImageInfo", NULL };
     static const char *const insetNames[] = { "_portraitLayoutInsets", "_layoutInsets", "portraitLayoutInsets", NULL };
-    for (int i = 0; iconNames[i] && next.iconOff <= 0; i++)
-        rc_resolve_ivar_offset(cls, iconNames[i], &next.iconOff);
-    for (int i = 0; insetNames[i] && next.insetsOff <= 0; i++)
-        rc_resolve_ivar_offset(cls, insetNames[i], &next.insetsOff);
-    gConfigIvars = next;
-    return next.iconOff > 0 || next.insetsOff > 0;
+    for (int i = 0; iconNames[i] && entry->iconOff <= 0; i++)
+        rc_resolve_ivar_offset(cls, iconNames[i], &entry->iconOff);
+    for (int i = 0; insetNames[i] && entry->insetsOff <= 0; i++)
+        rc_resolve_ivar_offset(cls, insetNames[i], &entry->insetsOff);
+    return entry;
 }
 
 static bool rc_read_insets(uint64_t cfg, RC_UIEdgeInsets *out)
 {
     if (!cfg || !out) return false;
-    if (rc_config_ivar_offsets(cfg) && gConfigIvars.insetsOff > 0 &&
-        ch_remote_read(cfg + (uint64_t)gConfigIvars.insetsOff, out, sizeof(*out)) &&
+    uint64_t cls = rc_config_class(cfg);
+    RCClassIvars *iv = cls ? rc_class_ivars_for(cls) : NULL;
+    if (iv && iv->insetsOff > 0 &&
+        ch_remote_read(cfg + (uint64_t)iv->insetsOff, out, sizeof(*out)) &&
         isfinite(out->top) && isfinite(out->left) && isfinite(out->bottom) &&
         isfinite(out->right) && fabs(out->top) < 2000 && fabs(out->left) < 2000 &&
         fabs(out->bottom) < 2000 && fabs(out->right) < 2000) {
@@ -1118,8 +1153,10 @@ static bool rc_read_insets(uint64_t cfg, RC_UIEdgeInsets *out)
 static bool rc_read_icon_info(uint64_t cfg, RC_SBIconImageInfo *out)
 {
     if (!cfg || !out) return false;
-    if (rc_config_ivar_offsets(cfg) && gConfigIvars.iconOff > 0 &&
-        ch_remote_read(cfg + (uint64_t)gConfigIvars.iconOff, out, sizeof(*out)) &&
+    uint64_t cls = rc_config_class(cfg);
+    RCClassIvars *iv = cls ? rc_class_ivars_for(cls) : NULL;
+    if (iv && iv->iconOff > 0 &&
+        ch_remote_read(cfg + (uint64_t)iv->iconOff, out, sizeof(*out)) &&
         rc_info_plausible(out)) {
         return true;
     }
@@ -1128,28 +1165,63 @@ static bool rc_read_icon_info(uint64_t cfg, RC_SBIconImageInfo *out)
            rc_info_plausible(out);
 }
 
-// Read the stock icon geometry from the Folder icon location on the main
-// thread. Rejects a shared config object (same pointer as excludeCfg) so we
-// never mistake an already-scaled Home/Dock config for stock.
+// Cache the standard CFString location names for this SpringBoard session.
+static uint64_t rc_layout_location_cfstring(const char *location)
+{
+    if (!location) return 0;
+    static struct { uint64_t gen; const char *name; uint64_t cf; } cache[8];
+    static int next = 0;
+    uint64_t gen = remote_call_current_process_generation();
+    for (int i = 0; i < 8; i++) {
+        if (cache[i].gen == gen && cache[i].name && strcmp(cache[i].name, location) == 0 &&
+            cache[i].cf)
+            return cache[i].cf;
+    }
+    uint64_t cf = r_cfstr(location);
+    if (!cf) return 0;
+    cache[next] = (typeof(cache[0])){ .gen = gen, .name = location, .cf = cf };
+    next = (next + 1) % 8;
+    return cf;
+}
+
+// Read the stock icon geometry from the Folder icon location. Rejects a
+// shared config object (same pointer as excludeCfg) so we never mistake an
+// already-scaled Home/Dock config for stock. The folder config rarely changes
+// in a SpringBoard session, so cache its geometry.
 static bool rc_read_stock_icon_info_from_folder(uint64_t provider, uint64_t excludeCfg, RC_SBIconImageInfo *out)
 {
     if (!out) return false;
     if (!r_is_objc_ptr(provider)) {
         uint64_t ctrlCls = r_class("SBIconController");
-        uint64_t ctrl = r_is_objc_ptr(ctrlCls) ? r_msg2(ctrlCls, "sharedInstance", 0, 0, 0, 0) : 0;
-        uint64_t mgr = r_is_objc_ptr(ctrl) ? r_msg2(ctrl, "iconManager", 0, 0, 0, 0) : 0;
-        provider = r_is_objc_ptr(mgr) ? r_msg2(mgr, "listLayoutProvider", 0, 0, 0, 0) : 0;
+        uint64_t ctrl = r_is_objc_ptr(ctrlCls) ? r_msg(ctrlCls, r_sel("sharedInstance"), 0, 0, 0, 0) : 0;
+        uint64_t mgr = r_is_objc_ptr(ctrl) ? r_msg(ctrl, r_sel("iconManager"), 0, 0, 0, 0) : 0;
+        provider = r_is_objc_ptr(mgr) ? r_msg(mgr, r_sel("listLayoutProvider"), 0, 0, 0, 0) : 0;
     }
-    if (!r_is_objc_ptr(provider) || !r_responds(provider, "layoutForIconLocation:")) return false;
-    uint64_t loc = r_cfstr("SBIconLocationFolder");
+    if (!r_is_objc_ptr(provider)) return false;
+    uint64_t gen = remote_call_current_process_generation();
+    static uint64_t stockGen = 0, stockProvider = 0, stockCfg = 0;
+    static RC_SBIconImageInfo stockInfo;
+    static bool stockValid = false;
+    if (stockValid && stockGen == gen && stockProvider == provider) {
+        if (excludeCfg && stockCfg == excludeCfg) return false;
+        *out = stockInfo;
+        return true;
+    }
+    if (!r_responds(provider, "layoutForIconLocation:")) return false;
+    uint64_t loc = rc_layout_location_cfstring("SBIconLocationFolder");
     if (!loc) return false;
     uint64_t layout = r_msg(provider, r_sel("layoutForIconLocation:"), loc, 0, 0, 0);
-    r_release(loc);
-    if (!r_last_call_ok() || !r_is_objc_ptr(layout) || !r_responds(layout, "layoutConfiguration")) return false;
+    if (!r_last_call_ok() || !r_is_objc_ptr(layout)) return false;
     uint64_t cfg = r_msg(layout, r_sel("layoutConfiguration"), 0, 0, 0, 0);
     if (!r_last_call_ok() || !r_is_objc_ptr(cfg)) return false;
     if (excludeCfg && cfg == excludeCfg) return false;
-    return rc_read_icon_info(cfg, out);
+    if (!rc_read_icon_info(cfg, out)) return false;
+    stockGen = gen;
+    stockProvider = provider;
+    stockCfg = cfg;
+    stockInfo = *out;
+    stockValid = true;
+    return true;
 }
 
 // Stock insets + extra. As for the icon size, the stock value is remembered
@@ -1182,16 +1254,24 @@ static RC_UIEdgeInsets rc_padded_insets(const RC_UIEdgeInsets *cur, const RC_UIE
 
 static uint64_t rc_layout_config_for_location(uint64_t provider, const char *location)
 {
-    uint64_t loc = r_cfstr(location);
+    uint64_t loc = rc_layout_location_cfstring(location);
     if (!loc) return 0;
     // These are model objects, not views; the same provider/layout getters are
     // already called directly by rc_root_layout_config() above.
     uint64_t layout = r_msg(provider, r_sel("layoutForIconLocation:"), loc, 0, 0, 0);
-    r_release(loc);
-    if (!r_last_call_ok() || !r_responds(layout, "layoutConfiguration")) return 0;
+    if (!r_last_call_ok() || !r_is_objc_ptr(layout)) return 0;
     uint64_t cfg = r_msg(layout, r_sel("layoutConfiguration"), 0, 0, 0, 0);
-    return r_last_call_ok() && r_responds(cfg, "setIconImageInfo:") &&
-           r_responds(cfg, "setPortraitLayoutInsets:") ? cfg : 0;
+    if (!r_last_call_ok() || !r_is_objc_ptr(cfg)) return 0;
+    uint64_t cls = rc_config_class(cfg);
+    RCClassIvars *iv = cls ? rc_class_ivars_for(cls) : NULL;
+    if (!iv) return 0;
+    if (!iv->setterChecked) {
+        bool ok = r_responds(cfg, "setIconImageInfo:") &&
+                  r_responds(cfg, "setPortraitLayoutInsets:");
+        iv->setterChecked = true;
+        iv->setterOK = ok;
+    }
+    return iv->setterOK ? cfg : 0;
 }
 
 // Drop the per-page adjustments of the fallback path (or of an older Cyanide
@@ -1286,6 +1366,7 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     enum { N = sizeof(t) / sizeof(t[0]) };
     // Read everything first: nothing is touched unless all of it is readable.
     for (int i = 0; i < N; i++) {
+        CFAbsoluteTime cfgStart = CFAbsoluteTimeGetCurrent();
         t[i].cfg = rc_layout_config_for_location(provider, t[i].location);
         if (!t[i].cfg && i == 1) continue;   // no separate widget layout: fine
         if (!t[i].cfg || !rc_read_icon_info(t[i].cfg, &t[i].info) ||
@@ -1294,6 +1375,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
             return false;
         }
         if (i == 1 && t[1].cfg == t[0].cfg) t[1].cfg = 0;   // same object: set it once
+        ch_logf("[PERF] LAYOUT26 config %s: %.1f ms\n", t[i].location,
+                (CFAbsoluteTimeGetCurrent() - cfgStart) * 1000.0);
     }
 
     CFAbsoluteTime perfConfig = CFAbsoluteTimeGetCurrent();
@@ -1310,12 +1393,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
 
     RC_SBIconImageInfo cacheInfo = {0};
     bool haveCacheInfo = false;
-    if (r_responds(mgr, "iconImageCache")) {
-        uint64_t cache = r_msg2_main(mgr, "iconImageCache", 0, 0, 0, 0);
-        if (r_last_main_ok() && r_is_objc_ptr(cache) && r_responds(cache, "iconImageInfo")) {
-            haveCacheInfo = rc_read_icon_info(cache, &cacheInfo);
-        }
-    }
+    (void)cacheInfo;
+    (void)haveCacheInfo;
     CFAbsoluteTime perfCache = CFAbsoluteTimeGetCurrent();
 
     *unavailable = false;
@@ -1323,11 +1402,14 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     bool anyChanged = false;
     for (int i = 0; i < N; i++) {
         if (!t[i].cfg) continue;
+        CFAbsoluteTime evalStart = CFAbsoluteTimeGetCurrent();
         RC_SBIconImageInfo info = rc_scaled_icon_info_for_location(
             provider, t[i].cfg, t[i].location, t[i].dock ? dockScale : homeScale,
             t[i].where, "LAYOUT26", &cacheInfo, haveCacheInfo);
         RC_UIEdgeInsets insets = rc_padded_insets(&t[i].insets, t[i].dock ? dockExtra : homeExtra,
                                                   t[i].where);
+        ch_logf("[PERF] LAYOUT26 eval %s: %.1f ms\n", t[i].location,
+                (CFAbsoluteTimeGetCurrent() - evalStart) * 1000.0);
         // Identity scale / zero padding on a stock layout must not tear down
         // and rebuild every Home page. Only touch and rebuild when a value
         // actually differs from what SpringBoard already has.
@@ -1352,8 +1434,11 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
 
     // Before the rebuild, so the new icon views get the new cache.
     RC_SBIconImageInfo homeInfo = {0};
-    bool preload = rc_read_icon_info(t[0].cfg, &homeInfo) &&
-                   ds_layout26_renew_icon_cache(mgr, &homeInfo);
+    bool preload = false;
+    if (anyChanged) {
+        preload = rc_read_icon_info(t[0].cfg, &homeInfo) &&
+                  ds_layout26_renew_icon_cache(mgr, &homeInfo);
+    }
     if (!anyChanged && !preload) {
         ch_logf("[LAYOUT26] shared layout already at requested values; skipping rebuild\n");
         CFAbsoluteTime perfEnd = CFAbsoluteTimeGetCurrent();
@@ -1410,6 +1495,8 @@ static bool ch_layout_apply_in_session_ios26(double exL, double exR, double exT,
     uint64_t mgr  = rc_icon_manager_for(ctrl);
     uint64_t dockLV = rc_dock_list_view(ctrl, mgr);
     if (dockLV) ch_logf("[LAYOUT26] dockListView=0x%llx\n", dockLV);
+    ch_logf("[PERF] LAYOUT26 resolve: %.1f ms (dock=%d)\n",
+            (CFAbsoluteTimeGetCurrent() - perfStart) * 1000.0, dockLV ? 1 : 0);
 
     RC_UIEdgeInsets homeExtra = { .top = exT, .left = exL, .bottom = exB, .right = exR };
     RC_UIEdgeInsets dockExtra = { .top = 0.0, .left = dockExL, .bottom = 0.0, .right = dockExR };

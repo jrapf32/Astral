@@ -940,6 +940,163 @@ static int KRWFindPIDHash(const KRWReader *reader,
     return 0;
 }
 
+// The task_get_exc_guard_behavior MIG server reads the task-owned 32-bit
+// behavior and copies it into its reply. The task pointer is x0. The generated
+// server then drops that task reference through the fixed sequence below. The
+// LDR immediate is therefore the byte distance from task to task_exc_guard.
+// Require one complete sequence so an unrelated load cannot select a field.
+static int KRWFindTaskExcGuard(const KRWReader *reader,
+                               const KRWSegment *text,
+                               KRWKernelLayout *layout)
+{
+    if (!KRWRange(reader, text->fileoff, text->filesize)) return -1;
+    const uint8_t *code = reader->bytes + text->fileoff;
+    const size_t length = (size_t)text->filesize;
+    size_t matches = 0;
+    uint32_t selected = 0;
+    for (size_t offset = 0; offset + 5 * 4 <= length; offset += 4) {
+        uint32_t load = KRWCodeWord(code, offset);
+        if ((load & 0xffc003ffu) != 0xb9400008u ||
+            KRWCodeWord(code, offset + 4) != 0x2901227fu ||
+            KRWCodeWord(code, offset + 8) != 0x91004008u ||
+            KRWCodeWord(code, offset + 12) != 0x12800009u ||
+            KRWCodeWord(code, offset + 16) != 0xb8690109u) continue;
+        uint32_t field = ((load >> 10) & 0xfffu) * sizeof(uint32_t);
+        if (field < 0x400 || field > 0x800 || (field & 3u)) continue;
+        ++matches;
+        selected = field;
+    }
+    if (matches != 1) return -1;
+    layout->remoteCallTaskExcGuardOffset = selected;
+    return 0;
+}
+
+// thread_set_exception_ports keeps the selected thread_ro pointer in X27
+// across its contended mutex call. Find that call from the complete live field
+// relationship, then decode the callee prologue to locate X27 relative to FP.
+// The same function walks its exception-action array. Its loop increments one
+// exception index and one byte offset together, so that second increment is
+// the exact byte size of one action on this kernel. No device name, build, or
+// absolute address contributes a value.
+static int KRWFindRemoteCallTRO(const KRWReader *reader,
+                                const KRWSegment *text,
+                                KRWKernelLayout *layout)
+{
+    if (!KRWRange(reader, text->fileoff, text->filesize)) return -1;
+    const uint8_t *code = reader->bytes + text->fileoff;
+    const size_t length = (size_t)text->filesize;
+    size_t matches = 0;
+    uint64_t selectedReturn = 0;
+    int32_t selectedSpill = 0;
+    uint32_t selectedMutex = 0;
+    uint32_t selectedCtid = 0;
+    uint32_t selectedIPCActive = 0;
+    uint32_t selectedActionSize = 0;
+    for (size_t offset = 0; offset + 0x150 <= length; offset += 4) {
+        uint32_t destination = 0, source = 0, ctid = 0;
+        uint32_t mutex = 0, secondMutex = 0, astByte = 0, lockBase = 0;
+        uint32_t byteInstruction = KRWCodeWord(code, offset + 0x14);
+        if (!KRWDecodeLDRW(KRWCodeWord(code, offset),
+                           &destination, &source, &ctid) ||
+            destination != 9 || source != 19) continue;
+        if (!KRWDecodeAddX(KRWCodeWord(code, offset + 4),
+                           &destination, &source, &mutex) ||
+            destination != 10 || source != 20) continue;
+        if (KRWCodeWord(code, offset + 8) != 0xc8e87d49u ||
+            KRWCodeWord(code, offset + 12) != 0xf100011fu ||
+            (KRWCodeWord(code, offset + 16) & 0xff00001fu) != 0x54000001u ||
+            (byteInstruction & 0xffc00000u) != 0x39400000u ||
+            (byteInstruction & 0x1fu) != 8 ||
+            ((byteInstruction >> 5) & 0x1fu) != 20) continue;
+        if (!KRWDecodeLDRW(KRWCodeWord(code, offset + 0x1c),
+                           &destination, &source, &secondMutex) ||
+            destination != 8 || source != 19 || secondMutex != ctid) continue;
+        if (!KRWDecodeAddX(KRWCodeWord(code, offset + 0x20),
+                           &destination, &source, &secondMutex) ||
+            destination != 9 || source != 20 || secondMutex != mutex) continue;
+        if (!KRWDecodeAddX(KRWCodeWord(code, offset + 0x50),
+                           &destination, &source, &lockBase) ||
+            destination != 0 || source != 20 ||
+            KRWCodeWord(code, offset + 0x54) != 0xaa1303e1u ||
+            KRWCodeWord(code, offset + 0x58) != 0x52800002u ||
+            lockBase < 8 || mutex != lockBase + 8 ||
+            ctid <= lockBase || ctid - lockBase < 0xa0 ||
+            ctid - lockBase > 0xd0 || ((ctid - lockBase) & 7u)) continue;
+        astByte = ((byteInstruction >> 10) & 0xfffu);
+        if (astByte + 5 != lockBase) continue;
+
+        uint64_t callee = 0;
+        if (!KRWBranchTarget(text->vmaddr + offset + 0x5c,
+                             KRWCodeWord(code, offset + 0x5c),
+                             &callee) || callee < text->vmaddr ||
+            callee - text->vmaddr + 0x40 > length) continue;
+        size_t calleeOffset = (size_t)(callee - text->vmaddr);
+        uint32_t frameSize = 0;
+        bool preindexed = false;
+        int32_t pairOffset = 0;
+        uint32_t first = 0, second = 0;
+        if (!KRWDecodeSubSP(KRWCodeWord(code, calleeOffset + 4),
+                            &frameSize) || frameSize == 0 ||
+            !KRWDecodeSTPX(KRWCodeWord(code, calleeOffset + 8),
+                           &preindexed, &pairOffset, &first, &second) ||
+            preindexed || first != 28 || second != 27 || pairOffset < 0) {
+            continue;
+        }
+        uint32_t fpOffset = UINT32_MAX;
+        for (size_t delta = 12; delta < 0x40; delta += 4) {
+            uint32_t immediate = 0;
+            if (KRWDecodeAddX(KRWCodeWord(code, calleeOffset + delta),
+                              &destination, &source, &immediate) &&
+                destination == 29 && source == 31) {
+                fpOffset = immediate;
+                break;
+            }
+        }
+        int64_t spill = (int64_t)pairOffset + 8 - fpOffset;
+        if (fpOffset == UINT32_MAX || fpOffset > frameSize ||
+            spill < -0x100 || spill > 0 || (spill & 7)) continue;
+
+        // After the lock returns, thread_set_exception_ports iterates the
+        // action array. One register advances by one exception type. The next
+        // instruction advances a different register by one structure in
+        // bytes. Require one such adjacent pair near this proven code path.
+        size_t actionSizeMatches = 0;
+        uint32_t actionSize = 0;
+        for (size_t delta = 0x70; delta + 8 <= 0x150; delta += 4) {
+            uint32_t indexDestination = 0, indexSource = 0;
+            uint32_t indexStep = 0, byteDestination = 0;
+            uint32_t byteSource = 0, byteStep = 0;
+            if (!KRWDecodeAddX(KRWCodeWord(code, offset + delta),
+                               &indexDestination, &indexSource, &indexStep) ||
+                indexDestination != indexSource || indexStep != 1 ||
+                !KRWDecodeAddX(KRWCodeWord(code, offset + delta + 4),
+                               &byteDestination, &byteSource, &byteStep) ||
+                byteDestination != byteSource ||
+                byteDestination == indexDestination || byteStep < 0x18 ||
+                byteStep > 0x40 || (byteStep & 7u)) continue;
+            ++actionSizeMatches;
+            actionSize = byteStep;
+        }
+        if (actionSizeMatches != 1) continue;
+        ++matches;
+        selectedReturn = text->vmaddr + offset + 0x60;
+        selectedSpill = (int32_t)spill;
+        selectedMutex = mutex;
+        selectedCtid = ctid;
+        selectedIPCActive = astByte;
+        selectedActionSize = actionSize;
+    }
+    if (matches != 1) return -1;
+    layout->remoteCallTROLockReturn = selectedReturn;
+    layout->remoteCallTROSpillFromFP = (uint32_t)selectedSpill;
+    layout->remoteCallThreadMutexOffset = selectedMutex;
+    layout->remoteCallThreadCtidOffset = selectedCtid;
+    layout->remoteCallThreadIPCActiveOffset = selectedIPCActive;
+    layout->remoteCallThreadASTOffset = selectedIPCActive + 1;
+    layout->remoteCallExceptionActionSize = selectedActionSize;
+    return 0;
+}
+
 typedef struct {
     uint32_t value;
     uint32_t mask;
@@ -1504,20 +1661,48 @@ int krw_kernel_layout_validate(const KRWKernelLayout *layout,
         return KRWFail(reason, reasonSize,
                        "kernel layout relationships are invalid");
     }
-    const bool anySocketGlobal = layout->socketPIDHashDescriptor ||
-        layout->socketApertureCountPointer ||
-        layout->socketApertureTablePointer || layout->socketDebug;
     const bool allSocketGlobals = layout->socketPIDHashDescriptor &&
         layout->socketApertureCountPointer &&
         layout->socketApertureTablePointer && layout->socketDebug;
-    if ((layout->staticKernelBase >> 40) == 0xffffff &&
-        !allSocketGlobals) {
+    if (!allSocketGlobals) {
         return KRWFail(reason, reasonSize,
                        "socket carrier globals are incomplete");
     }
-    if (anySocketGlobal && !allSocketGlobals) {
+    int32_t remoteSpill = (int32_t)layout->remoteCallTROSpillFromFP;
+    const bool anyRemote = layout->remoteCallTROLockReturn || remoteSpill ||
+        layout->remoteCallThreadMutexOffset ||
+        layout->remoteCallThreadCtidOffset ||
+        layout->remoteCallThreadIPCActiveOffset ||
+        layout->remoteCallThreadASTOffset ||
+        layout->remoteCallTaskExcGuardOffset ||
+        layout->remoteCallExceptionActionSize;
+    const bool allRemote = layout->remoteCallTROLockReturn && remoteSpill &&
+        layout->remoteCallThreadMutexOffset &&
+        layout->remoteCallThreadCtidOffset &&
+        layout->remoteCallThreadIPCActiveOffset &&
+        layout->remoteCallThreadASTOffset &&
+        layout->remoteCallTaskExcGuardOffset &&
+        layout->remoteCallExceptionActionSize;
+    uint32_t ctidDistance = layout->remoteCallThreadCtidOffset -
+        layout->remoteCallThreadMutexOffset;
+    if (anyRemote && (!allRemote || remoteSpill < -0x100 || remoteSpill > 0 ||
+        (remoteSpill & 7) || layout->remoteCallThreadMutexOffset > 0x1000 ||
+        layout->remoteCallThreadCtidOffset <=
+            layout->remoteCallThreadMutexOffset ||
+        layout->remoteCallThreadCtidOffset > 0x1000 ||
+        ctidDistance < 0x80 || ctidDistance > 0xd0 || (ctidDistance & 7) ||
+        layout->remoteCallThreadASTOffset !=
+            layout->remoteCallThreadIPCActiveOffset + 1 ||
+        layout->remoteCallThreadMutexOffset !=
+            layout->remoteCallThreadASTOffset + 0xc ||
+        layout->remoteCallTaskExcGuardOffset < 0x400 ||
+        layout->remoteCallTaskExcGuardOffset > 0x800 ||
+        (layout->remoteCallTaskExcGuardOffset & 3u) ||
+        layout->remoteCallExceptionActionSize < 0x18 ||
+        layout->remoteCallExceptionActionSize > 0x40 ||
+        (layout->remoteCallExceptionActionSize & 7u))) {
         return KRWFail(reason, reasonSize,
-                       "optional socket globals are incomplete");
+                       "optional RemoteCall layout is invalid");
     }
     const struct {
         uint64_t address;
@@ -1558,6 +1743,13 @@ int krw_kernel_layout_validate(const KRWKernelLayout *layout,
                                   layout->socketDebug, 4))) {
         return KRWFail(reason, reasonSize,
                        "socket carrier global exceeds BootKC");
+    }
+    if (layout->remoteCallTROLockReturn &&
+        !KRWCanonicalStaticRange(layout->staticKernelBase,
+                                 layout->imageSize,
+                                 layout->remoteCallTROLockReturn, 4)) {
+        return KRWFail(reason, reasonSize,
+                       "RemoteCall lock return exceeds BootKC");
     }
     return 0;
 }
@@ -1639,11 +1831,22 @@ int krw_kernel_layout_resolve(const void *bytes,
     layout->bulkReadAckControlBase = host.control + 0x28;
     layout->bulkReadControlBase = host.control + 0xf0;
 
-    int socketStatus = KRWFindSocketGlobals(
-        &reader, &collection.root, kernelExec, layout,
-        addressPrefix == 0xffffffu ? reason : NULL,
-        addressPrefix == 0xffffffu ? reasonSize : 0);
-    if (socketStatus != 0 && addressPrefix == 0xffffffu) return -1;
+    if (KRWFindSocketGlobals(&reader, &collection.root, kernelExec, layout,
+                             reason, reasonSize) != 0) return -1;
+    // RemoteCall is a bundled consumer, not a core KRW dependency. Keep the
+    // fields zero when a future kernel changes this code path so KRW can still
+    // initialize and RemoteCall can fail before touching a target.
+    if (KRWFindRemoteCallTRO(&reader, kernelExec, layout) != 0 ||
+        KRWFindTaskExcGuard(&reader, kernelExec, layout) != 0) {
+        layout->remoteCallTROLockReturn = 0;
+        layout->remoteCallTROSpillFromFP = 0;
+        layout->remoteCallThreadMutexOffset = 0;
+        layout->remoteCallThreadCtidOffset = 0;
+        layout->remoteCallThreadIPCActiveOffset = 0;
+        layout->remoteCallThreadASTOffset = 0;
+        layout->remoteCallTaskExcGuardOffset = 0;
+        layout->remoteCallExceptionActionSize = 0;
+    }
 
     const uint64_t pointerFields[3] = {
         layout->hostVMInfo64ControlBase + 0x18,

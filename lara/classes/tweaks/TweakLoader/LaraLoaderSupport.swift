@@ -106,9 +106,11 @@ enum CyanideHomeRuntime {
                 return
             }
             ch_remote_set_session(proc)
+            laraDiskDiag.log("\(name) start")
             name.withCString { ch_r_perf_begin($0) }
             let workOK = work(proc)
             name.withCString { ch_r_perf_end($0) }
+            laraDiskDiag.log("\(name) end workOK=\(workOK) broken=\(proc.isBroken)")
             let broken = proc.isBroken
             let err = broken ? proc.lastError : nil
             let ok = workOK && !broken

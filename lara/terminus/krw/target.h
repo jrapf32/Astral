@@ -19,7 +19,8 @@ typedef struct {
     // A composed exact write clears one 8-byte target before the max store.
     // The caller must keep that target quiescent between both model loads.
     BOOL transientZeroWrite;
-    // The stable socket path currently accepts only 39-bit kernel pointers.
+    // The stable socket path is available only after the exact kernelcache
+    // resolver proves every global that its one-time setup reads.
     BOOL socketCompatible;
     // Some confirmed carriers return a live program after their mapped store.
     BOOL acceptsCompletedLoad;
@@ -39,6 +40,14 @@ typedef struct {
     uint64_t socketApertureCountPointer;
     uint64_t socketApertureTablePointer;
     uint64_t socketDebug;
+    uint64_t remoteCallTROLockReturn;
+    uint32_t remoteCallTROSpillFromFP;
+    uint32_t remoteCallThreadMutexOffset;
+    uint32_t remoteCallThreadCtidOffset;
+    uint32_t remoteCallThreadIPCActiveOffset;
+    uint32_t remoteCallThreadASTOffset;
+    uint32_t remoteCallTaskExcGuardOffset;
+    uint32_t remoteCallExceptionActionSize;
     uint64_t bulkReadControlBase;
     uint64_t bulkReadDataBase;
     int32_t bulkReadFlavor;

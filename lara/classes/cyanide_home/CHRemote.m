@@ -215,6 +215,13 @@ typedef struct {
 
 static pthread_mutex_t gObjCCacheLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t gRemoteCallLock = PTHREAD_MUTEX_INITIALIZER;
+// Reusable remote C-string buffer for hot first-time selector/class/CFString
+// lookups. malloc+free per new name cost two extra RemoteCall round trips.
+static pthread_mutex_t gScratchStringLock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t gScratchStringAddr = 0;
+static size_t gScratchStringCap = 0;
+static int gScratchStringPid = 0;
+static uint64_t gScratchStringGen = 0;
 static bool gCHQuiesced = false;
 static RemoteObjCCacheEntry gSelCache[R_OBJC_CACHE_CAP];
 static RemoteObjCCacheEntry gClassCache[R_OBJC_CACHE_CAP];
@@ -475,7 +482,9 @@ void ch_r_perf_end(const char *label)
     uint64_t settleMS = (now.settleSleptUS - gPerfStartSnapshot.settleSleptUS) / 1000ULL;
     uint64_t clears = rcNow.clearWrites - gPerfStartRC.clearWrites;
     uint64_t checks = rcNow.clearChecks - gPerfStartRC.clearChecks;
-    ch_logf("[PERF] %s: %.1f ms | rc=%llu avg=%.2f ms max=%.2f ms slow=%llu | main=%llu wait=%llu ms | settles=%llu ms | exc_clears=%llu/%llu | init=%llu ms\n",
+    uint64_t pageMaps = rcNow.pageMaps - gPerfStartRC.pageMaps;
+    uint64_t pageMapUS = rcNow.pageMapUS - gPerfStartRC.pageMapUS;
+    ch_logf("[PERF] %s: %.1f ms | rc=%llu avg=%.2f ms max=%.2f ms slow=%llu | main=%llu wait=%llu ms | settles=%llu ms | exc_clears=%llu/%llu | maps=%llu avg=%.1f ms max=%.1f ms | init=%llu ms\n",
            name,
            elapsedUS / 1000.0,
            (unsigned long long)rcCalls,
@@ -487,6 +496,9 @@ void ch_r_perf_end(const char *label)
            (unsigned long long)settleMS,
            (unsigned long long)clears,
            (unsigned long long)checks,
+           (unsigned long long)pageMaps,
+           pageMaps ? (pageMapUS / 1000.0) / pageMaps : 0.0,
+           rcNow.pageMapMaxUS / 1000.0,
            (unsigned long long)(rcNow.initUS / 1000ULL));
 }
 
@@ -671,6 +683,44 @@ uint64_t r_dlsym_call(int timeout, const char *fnName,
     return r_call_stable(timeout, fnName, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
+static uint64_t r_scratch_string_lock(const char *s)
+{
+    if (!s) return 0;
+    size_t len = strlen(s) + 1;
+    if (len > 2048) return 0;
+    pthread_mutex_lock(&gScratchStringLock);
+    int pid = remote_call_current_pid();
+    uint64_t gen = remote_call_current_process_generation();
+    if (pid <= 0 || !gen) {
+        pthread_mutex_unlock(&gScratchStringLock);
+        return 0;
+    }
+    if (!gScratchStringAddr || gScratchStringPid != pid || gScratchStringGen != gen ||
+        len > gScratchStringCap) {
+        size_t cap = len > 1024 ? len : 1024;
+        uint64_t addr = r_call_stable(R_TIMEOUT, "calloc", 1, cap,
+                                      0, 0, 0, 0, 0, 0);
+        if (!addr) {
+            pthread_mutex_unlock(&gScratchStringLock);
+            return 0;
+        }
+        gScratchStringAddr = addr;
+        gScratchStringCap = cap;
+        gScratchStringPid = pid;
+        gScratchStringGen = gen;
+    }
+    if (!ch_remote_write(gScratchStringAddr, s, len)) {
+        pthread_mutex_unlock(&gScratchStringLock);
+        return 0;
+    }
+    return gScratchStringAddr;  // lock remains held until unlock
+}
+
+static void r_scratch_string_unlock(void)
+{
+    pthread_mutex_unlock(&gScratchStringLock);
+}
+
 uint64_t r_alloc_str(const char *s)
 {
     if (!s) return 0;
@@ -693,10 +743,17 @@ uint64_t r_sel(const char *name)
     uint64_t cached = r_cache_lookup(gSelCache, pid, gen, name);
     if (cached) { t_r_last_ok = true; return cached; }
 
-    uint64_t s = r_alloc_str(name);
-    if (!s) return 0;
-    uint64_t sel = r_call_stable(R_TIMEOUT, "sel_registerName", s, 0, 0, 0, 0, 0, 0, 0);
-    r_free(s);
+    uint64_t sel = 0;
+    uint64_t scratch = r_scratch_string_lock(name);
+    if (scratch) {
+        sel = r_call_stable(R_TIMEOUT, "sel_registerName", scratch, 0, 0, 0, 0, 0, 0, 0);
+        r_scratch_string_unlock();
+    } else {
+        uint64_t s = r_alloc_str(name);
+        if (!s) return 0;
+        sel = r_call_stable(R_TIMEOUT, "sel_registerName", s, 0, 0, 0, 0, 0, 0, 0);
+        r_free(s);
+    }
     r_cache_store(gSelCache, &gSelCacheNext, pid, gen, name, sel);
     return sel;
 }
@@ -708,10 +765,17 @@ uint64_t r_class(const char *name)
     uint64_t cached = r_cache_lookup(gClassCache, pid, gen, name);
     if (cached) { t_r_last_ok = true; return cached; }
 
-    uint64_t s = r_alloc_str(name);
-    if (!s) return 0;
-    uint64_t c = r_call_stable(R_TIMEOUT, "objc_getClass", s, 0, 0, 0, 0, 0, 0, 0);
-    r_free(s);
+    uint64_t c = 0;
+    uint64_t scratch = r_scratch_string_lock(name);
+    if (scratch) {
+        c = r_call_stable(R_TIMEOUT, "objc_getClass", scratch, 0, 0, 0, 0, 0, 0, 0);
+        r_scratch_string_unlock();
+    } else {
+        uint64_t s = r_alloc_str(name);
+        if (!s) return 0;
+        c = r_call_stable(R_TIMEOUT, "objc_getClass", s, 0, 0, 0, 0, 0, 0, 0);
+        r_free(s);
+    }
     r_cache_store(gClassCache, &gClassCacheNext, pid, gen, name, c);
     return c;
 }
@@ -1581,9 +1645,15 @@ uint64_t r_perform_main(uint64_t obj, uint64_t sel, uint64_t object, bool wait)
 uint64_t r_cfstr(const char *s)
 {
     if (!s) return 0;
+    uint64_t scratch = r_scratch_string_lock(s);
+    if (scratch) {
+        uint64_t cf = r_call_stable(R_TIMEOUT, "CFStringCreateWithCString",
+                                    0, scratch, 0x08000100, 0, 0, 0, 0, 0);
+        r_scratch_string_unlock();
+        return cf;
+    }
     uint64_t buf = r_alloc_str(s);
     if (!buf) return 0;
-    // CFStringCreateWithCString(alloc=NULL, cstr, encoding=kCFStringEncodingUTF8=0x08000100)
     uint64_t cf = r_call_stable(R_TIMEOUT, "CFStringCreateWithCString",
                                 0, buf, 0x08000100, 0, 0, 0, 0, 0);
     r_free(buf);
@@ -1628,19 +1698,34 @@ bool r_responds_main(uint64_t obj, const char *selName)
     return (r & 0xff) != 0;
 }
 
+uint64_t r_class_get_ivar_offset(uint64_t cls, const char *ivarName)
+{
+    if (!r_is_objc_ptr(cls) || !ivarName) return 0;
+    uint64_t scratch = r_scratch_string_lock(ivarName);
+    uint64_t ivar = 0;
+    if (scratch) {
+        ivar = r_call_stable(R_TIMEOUT, "class_getInstanceVariable",
+                             cls, scratch, 0, 0, 0, 0, 0, 0);
+        r_scratch_string_unlock();
+    } else {
+        uint64_t nameBuf = r_alloc_str(ivarName);
+        if (!nameBuf) return 0;
+        ivar = r_call_stable(R_TIMEOUT, "class_getInstanceVariable",
+                             cls, nameBuf, 0, 0, 0, 0, 0, 0);
+        r_free(nameBuf);
+    }
+    if (!ivar) return 0;
+    return r_call_stable(R_TIMEOUT, "ivar_getOffset",
+                         ivar, 0, 0, 0, 0, 0, 0, 0);
+}
+
 uint64_t r_ivar_value(uint64_t obj, const char *ivarName)
 {
     if (!r_is_objc_ptr(obj)) return 0;
     uint64_t cls = r_call_stable(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0);
     if (!cls) return 0;
-    uint64_t nameBuf = r_alloc_str(ivarName);
-    if (!nameBuf) return 0;
-    uint64_t ivar = r_call_stable(R_TIMEOUT, "class_getInstanceVariable",
-                                  cls, nameBuf, 0, 0, 0, 0, 0, 0);
-    r_free(nameBuf);
-    if (!ivar) return 0;
-    uint64_t offset = r_call_stable(R_TIMEOUT, "ivar_getOffset",
-                                    ivar, 0, 0, 0, 0, 0, 0, 0);
+    uint64_t offset = r_class_get_ivar_offset(cls, ivarName);
+    if (!offset) return 0;
     return ch_remote_read64(obj + offset);
 }
 

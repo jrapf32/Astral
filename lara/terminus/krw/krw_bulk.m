@@ -189,37 +189,6 @@ static BOOL KRWSessionWrite(KRWContext *context, uint64_t address,
                          code:84 error:error];
     }
 
-    // An earlier process can die without running krw_deinit (an app kill,
-    // crash, or reinstall). Its bulk session leaves the kernel's cache
-    // pointer fields redirected to a heap window whose allocation tag may
-    // no longer match after it is freed/reused. A later session's first
-    // host_statistics64 call would then dereference that stale pointer and
-    // panic with an MTE tag-check fault. Restore the exact-build static
-    // pointers with the write carrier before any host_statistics64 call.
-    uint64_t hostControl = 0;
-    uint64_t hostData = 0;
-    if (__builtin_add_overflow(_target.hostVMInfo64ControlBase, self.slide,
-                               &hostControl) ||
-        __builtin_add_overflow(_target.hostVMInfo64DataBase, self.slide,
-                               &hostData)) {
-        return [self fail:@"bulk cache repair address overflow"
-                         code:84 error:error];
-    }
-    NSError *repairError = nil;
-    BOOL repaired =
-        [self write64ExactAtAddress:hostControl + 0x18 value:hostData
-                              error:&repairError] &&
-        [self write64ExactAtAddress:control + 0x18 value:originalData
-                              error:&repairError] &&
-        [self write64ExactAtAddress:ackControl + 0x18
-                              value:ackOriginalData error:&repairError];
-    if (!repaired) {
-        return [self fail:[NSString stringWithFormat:
-            @"bulk cache pointer repair failed: %@",
-            repairError.localizedDescription ?: @"unknown error"]
-                     code:84 error:error];
-    }
-
     kern_return_t hostReturn = KERN_FAILURE;
     mach_msg_type_number_t hostCount = 0;
     NSData *prime = BulkHostStatisticsCacheCopy(

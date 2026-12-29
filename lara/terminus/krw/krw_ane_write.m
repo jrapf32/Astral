@@ -94,11 +94,8 @@ static BOOL UsesH12Carrier(const KRWTarget *target) {
         underlying.unsignedIntValue == 1 && stage.unsignedIntValue == 4;
     if (!expected) {
         return [self fail:[NSString stringWithFormat:
-            @"%@ did not reach the pinned post-store failure: loaded=%d handle=%llu "
-            @"inputs=%u outputs=%u subtype=%u zeroMaps=%u error=%@",
+            @"%@ did not reach the pinned post-store failure: loaded=%d handle=%llu error=%@",
             op, result.loaded, result.programHandle,
-            result.numInputs, result.numOutputs,
-            _target.hwxCPUSubtype, _target.zeroMapCount,
             result.errorChain ?: @"missing-result"] code:22 error:error];
     }
     return YES;

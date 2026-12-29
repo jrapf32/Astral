@@ -32,6 +32,7 @@
 #define r_invocation_invoke_main ch_r_invocation_invoke_main
 #define r_invocation_retained ch_r_invocation_retained
 #define r_invocation_retained2 ch_r_invocation_retained2
+#define r_class_get_ivar_offset ch_r_class_get_ivar_offset
 #define r_invoke_after_delay ch_r_invoke_after_delay
 #define r_is_objc_ptr ch_r_is_objc_ptr
 #define r_ivar_value ch_r_ivar_value
@@ -156,6 +157,7 @@ int      r_invoke_after_delay(uint64_t obj, const char *selName, const void *a0,
 bool     r_responds_main(uint64_t obj, const char *selName);
 bool     r_is_objc_ptr(uint64_t ptr);
 uint64_t r_ivar_value(uint64_t obj, const char *ivarName);
+uint64_t r_class_get_ivar_offset(uint64_t cls, const char *ivarName);
 uint64_t r_dlsym_call(int timeout, const char *fnName,
                       uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                       uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);

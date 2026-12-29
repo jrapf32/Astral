@@ -227,12 +227,14 @@ final class laramgr: ObservableObject {
         vfsfailed = false
         vfsrunning = true
         vfsprogress = 0.0
+        laraDiskDiag.log("vfsinit start")
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let r = vfs_init()
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.vfsready = (r == 0 && vfs_isready())
+                laraDiskDiag.log("vfsinit end ok=\(self.vfsready)")
                 if self.vfsready {
                     self.vfsfailed = false
                     self.logmsg("\nvfs ready!\n")
@@ -252,6 +254,7 @@ final class laramgr: ObservableObject {
         sbxattempted = true
         sbxfailed = false
         sbxrunning = true
+        laraDiskDiag.log("sbxescape start")
         
         sbx_setlogcallback(laramgr.sbxlogcallback)
         
@@ -260,6 +263,22 @@ final class laramgr: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sbxready = (r == 0)
+                laraDiskDiag.log("sbxescape end ok=\(self.sbxready)")
+                if self.sbxready {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        let result = laraANECacheCleaner.wipeAll(reason: "sbxescape")
+                        let mb = ByteCountFormatter.string(
+                            fromByteCount: result.bytes, countStyle: .file)
+                        let err = result.errors.isEmpty ? "" :
+                            " errors=\(result.errors.joined(separator: " | "))"
+                        let notes = result.notes.isEmpty ? "" :
+                            " notes=\(result.notes.joined(separator: " | "))"
+                        DispatchQueue.main.async {
+                            self?.logmsg("(disk) ane-cache wipeAll: removed=\(result.removed) freed=\(mb)\(err)\(notes)")
+                            laraDiskDiag.log("ane-cache wipeAll")
+                        }
+                    }
+                }
                 if self.sbxready {
                     self.sbxfailed = false
                     self.logmsg("\nsandbox escape ready!\n")
@@ -290,16 +309,16 @@ final class laramgr: ObservableObject {
         }
     }
     
-    func vfslistdir(path: String) -> [(name: String, isDir: Bool)]? {
+    func vfslistdir(path: String, quiet: Bool = false) -> [(name: String, isDir: Bool)]? {
         guard vfsready else {
-            logmsg(" listdir: not ready (\(path))")
+            if !quiet { logmsg(" listdir: not ready (\(path))") }
             return nil
         }
         var ptr: UnsafeMutablePointer<vfs_entry_t>?
         var count: Int32 = 0
         let r = vfs_listdir(path, &ptr, &count)
         guard r == 0, let entries = ptr else {
-            logmsg(" listdir failed (\(path)) r=\(r)")
+            if !quiet { logmsg(" listdir failed (\(path)) r=\(r)") }
             return nil
         }
         defer { vfs_freelisting(entries) }
@@ -312,7 +331,7 @@ final class laramgr: ObservableObject {
             }
             items.append((name, e.d_type == 4))
         }
-        logmsg(" listdir \(path) -> \(items.count)")
+        if !quiet { logmsg(" listdir \(path) -> \(items.count)") }
         return items.sorted { $0.0.lowercased() < $1.0.lowercased() }
     }
     
@@ -706,6 +725,7 @@ final class laramgr: ObservableObject {
         rcrunning = true
         rcLastError = nil
         logmsg("initializing remote call on \(process)...")
+        laraDiskDiag.log("rcinit \(process) start")
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
@@ -718,6 +738,7 @@ final class laramgr: ObservableObject {
                 }
                 if self.lifecycleTeardownInFlight || !self.sceneIsActive {
                     self.rcrunning = false
+                    laraDiskDiag.log("rcinit \(process) cancelled")
                     if let proc {
                         self.cleanupQueue.async { proc.destroy() }
                     }
@@ -726,7 +747,22 @@ final class laramgr: ObservableObject {
                 }
                 self.sbProc = proc
                 let success = proc != nil
+                laraDiskDiag.log("rcinit \(process) end ok=\(success)")
                 if success, let proc {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        Thread.sleep(forTimeInterval: 3.0)
+                        let result = laraANECacheCleaner.wipeAll(reason: "rcinit")
+                        let mb = ByteCountFormatter.string(
+                            fromByteCount: result.bytes, countStyle: .file)
+                        let err = result.errors.isEmpty ? "" :
+                            " errors=\(result.errors.joined(separator: " | "))"
+                        let notes = result.notes.isEmpty ? "" :
+                            " notes=\(result.notes.joined(separator: " | "))"
+                        DispatchQueue.main.async {
+                            self?.logmsg("(disk) ane-cache rcinit wipeAll: removed=\(result.removed) freed=\(mb)\(err)\(notes)")
+                            laraDiskDiag.log("ane-cache rcinit wipeAll")
+                        }
+                    }
                     self.logmsg("remote call initialized on \(process)")
                     self.rcLastError = nil
                     // Bind the shared Cyanide Home/Tweak Loader session and
