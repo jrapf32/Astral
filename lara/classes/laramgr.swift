@@ -294,16 +294,16 @@ final class laramgr: ObservableObject {
         }
     }
     
-    func vfslistdir(path: String) -> [(name: String, isDir: Bool)]? {
+    func vfslistdir(path: String, quiet: Bool = false) -> [(name: String, isDir: Bool)]? {
         guard vfsready else {
-            logmsg(" listdir: not ready (\(path))")
+            if !quiet { logmsg(" listdir: not ready (\(path))") }
             return nil
         }
         var ptr: UnsafeMutablePointer<vfs_entry_t>?
         var count: Int32 = 0
         let r = vfs_listdir(path, &ptr, &count)
         guard r == 0, let entries = ptr else {
-            logmsg(" listdir failed (\(path)) r=\(r)")
+            if !quiet { logmsg(" listdir failed (\(path)) r=\(r)") }
             return nil
         }
         defer { vfs_freelisting(entries) }
@@ -316,7 +316,7 @@ final class laramgr: ObservableObject {
             }
             items.append((name, e.d_type == 4))
         }
-        logmsg(" listdir \(path) -> \(items.count)")
+        if !quiet { logmsg(" listdir \(path) -> \(items.count)") }
         return items.sorted { $0.0.lowercased() < $1.0.lowercased() }
     }
     

@@ -91,6 +91,7 @@ struct santanderlargefilescan {
     let scannedAllocatedBytes: Int64
     let resolvedRoot: String
     let skippedSamples: [String]
+    let vfsProbes: [laraVFSProbe]
 }
 
 final class santanderlargefilemodel: ObservableObject {
@@ -113,6 +114,7 @@ final class santanderlargefilemodel: ObservableObject {
     @Published var scanStartedAt: Date?
     @Published var scanFinishedAt: Date?
     @Published var skippedSamples: [String] = []
+    @Published var vfsProbes: [laraVFSProbe] = []
 
     private let stateLock = NSLock()
     private var scanToken = 0
@@ -144,6 +146,7 @@ final class santanderlargefilemodel: ObservableObject {
             self.totalBytes = 0
             self.scanned = 0
             self.skipped = 0
+            self.vfsProbes = []
             self.scannedLogicalBytes = 0
             self.scannedAllocatedBytes = 0
             self.skippedSamples = []
@@ -221,6 +224,7 @@ final class santanderlargefilemodel: ObservableObject {
         scannedAllocatedBytes = outcome.scannedAllocatedBytes
         resolvedRoot = outcome.resolvedRoot
         skippedSamples = outcome.skippedSamples
+        vfsProbes = outcome.vfsProbes
         current = ""
         scanFinishedAt = Date()
         scanning = false
@@ -330,6 +334,7 @@ extension santanderfs {
         var scanned = 0
         var scannedLogical: Int64 = 0
         var scannedAllocated: Int64 = 0
+        var skippedDirPaths: [String] = []
         var lastpublish = 0.0
 
         func noteskip(_ path: String, _ reason: String) {
@@ -349,7 +354,8 @@ extension santanderfs {
                 scannedLogicalBytes: 0,
                 scannedAllocatedBytes: 0,
                 resolvedRoot: normroot,
-                skippedSamples: skippedSamples
+                skippedSamples: skippedSamples,
+                vfsProbes: []
             )
         }
 
@@ -363,7 +369,8 @@ extension santanderfs {
                 scannedLogicalBytes: 0,
                 scannedAllocatedBytes: 0,
                 resolvedRoot: normroot,
-                skippedSamples: skippedSamples
+                skippedSamples: skippedSamples,
+                vfsProbes: []
             )
         }
 
@@ -383,6 +390,7 @@ extension santanderfs {
                 )
             } catch {
                 noteskip(dir, error.localizedDescription)
+                skippedDirPaths.append(dir)
                 continue
             }
 
@@ -453,6 +461,7 @@ extension santanderfs {
 
         let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
         progress(scanned, skipped, normroot, sorted)
+        let vfsProbes = laraDiskDiag.probeProtectedDirectories(skippedDirPaths)
         return santanderlargefilescan(
             files: sorted,
             scanned: scanned,
@@ -460,7 +469,8 @@ extension santanderfs {
             scannedLogicalBytes: scannedLogical,
             scannedAllocatedBytes: scannedAllocated,
             resolvedRoot: normroot,
-            skippedSamples: skippedSamples
+            skippedSamples: skippedSamples,
+            vfsProbes: vfsProbes
         )
     }
 
@@ -553,7 +563,8 @@ extension santanderfs {
             scannedLogicalBytes: scannedLogical,
             scannedAllocatedBytes: scannedLogical,
             resolvedRoot: normroot,
-            skippedSamples: skippedSamples
+            skippedSamples: skippedSamples,
+            vfsProbes: []
         )
     }
 }
@@ -1129,6 +1140,17 @@ struct santanderlargefilesview: View {
         lines.append("APFS Snapshots")
         lines.append("--------------")
         lines.append(contentsOf: snapshotlines())
+        lines.append("")
+        lines.append("Protected Directory Probe (kernel VFS)")
+        lines.append("---------------------------------------")
+        if model.vfsProbes.isEmpty {
+            lines.append("  (no VFS probe results)")
+        } else {
+            for probe in model.vfsProbes {
+                let suffix = probe.truncated ? " [truncated]" : ""
+                lines.append("  \(formatbytes(probe.bytes)) — \(probe.files) files — \(probe.path)\(suffix)")
+            }
+        }
         lines.append("")
         lines.append("Items (sorted by size, largest first)")
         lines.append("--------------------------------------")

@@ -6,6 +6,14 @@
 import Foundation
 import Darwin
 
+struct laraVFSProbe: Identifiable {
+    let id = UUID()
+    let path: String
+    let bytes: Int64
+    let files: Int
+    let truncated: Bool
+}
+
 struct laraDiskSnapshot {
     let totalBytes: Int64
     let freeBytes: Int64
@@ -47,6 +55,78 @@ enum laraDiskDiag {
             swapBytes: swapSize,
             swapFiles: swapCount
         )
+    }
+
+    static func probeProtectedDirectories(_ paths: [String]) -> [laraVFSProbe] {
+        guard !paths.isEmpty, laramgr.shared.vfsready else { return [] }
+        let deadline = Date().addingTimeInterval(30)
+        var probes: [laraVFSProbe] = []
+
+        for path in paths {
+            if Date() >= deadline { break }
+            var bytes: Int64 = 0
+            var files = 0
+            var visited = Set<String>()
+            let complete = probeVFS(
+                path: path,
+                depth: 0,
+                bytes: &bytes,
+                files: &files,
+                visited: &visited,
+                deadline: deadline
+            )
+            if files > 0 || bytes > 0 || !complete {
+                probes.append(laraVFSProbe(
+                    path: path,
+                    bytes: bytes,
+                    files: files,
+                    truncated: !complete
+                ))
+            }
+        }
+        return probes.sorted { $0.bytes > $1.bytes }
+    }
+
+    private static func probeVFS(
+        path: String,
+        depth: Int,
+        bytes: inout Int64,
+        files: inout Int,
+        visited: inout Set<String>,
+        deadline: Date
+    ) -> Bool {
+        if Date() >= deadline || files >= 50_000 || depth > 24 {
+            return false
+        }
+        if !visited.insert(path).inserted {
+            return true
+        }
+        guard let entries = laramgr.shared.vfslistdir(path: path, quiet: true) else {
+            return false
+        }
+        var complete = true
+        for entry in entries {
+            if Date() >= deadline || files >= 50_000 {
+                return false
+            }
+            if entry.name == "." || entry.name == ".." {
+                continue
+            }
+            let full = path == "/" ? "/" + entry.name : path + "/" + entry.name
+            if entry.isDir {
+                if !probeVFS(path: full, depth: depth + 1, bytes: &bytes,
+                             files: &files, visited: &visited, deadline: deadline) {
+                    complete = false
+                }
+            } else {
+                let size = laramgr.shared.vfssize(path: full)
+                if size > 0 {
+                    bytes += size
+                    files += 1
+                }
+            }
+        }
+        return complete
     }
 
     static func log(_ tag: String) {
