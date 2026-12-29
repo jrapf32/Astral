@@ -84,7 +84,6 @@ The links below are for [rooootdev/lara](https://github.com/rooootdev/lara). See
 - FTP server for file transfers on [main1](https://github.com/jrapf32/lara-terminus/tree/main1)
 
 ## Known Issues
-- wont work on M5, A19 and A19 Pro due to MTE
 - the kernel may panic when lara is closed from the app switcher.
 - dirtyzero does not work.
 - apps don't detect JIT enabled however they are enabled.
