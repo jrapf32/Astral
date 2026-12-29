@@ -136,7 +136,7 @@ struct AreaView: View {
                 } else {
                     switch area {
                     case .home: Dashboard()
-                    case .files: LocalFiles()
+                    case .files: LaraFileExplorer()
                     case .customize:
                         List {
                             Section {
