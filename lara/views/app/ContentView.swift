@@ -18,10 +18,6 @@ struct ContentView: View {
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
     
-    init() {
-        globallogger.capture()
-    }
-    
     var body: some View {
         NavigationStack {
             List {
@@ -301,24 +297,16 @@ struct ContentView: View {
         if selectedlogsdisplaymode == .content {
             Section {
                 ScrollView {
-                    if loggernobs {
-                        let combined = logger.logs.joined(separator: "\n")
-                        Text(combined)
-                            .font(.system(size: 13, design: .monospaced))
-                            .lineSpacing(1)
-                            .textSelection(.enabled)
-                            .onTapGesture {
-                                UIPasteboard.general.string = combined
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            }
-                    } else {
-                        ForEach(Array(logger.logs.enumerated()), id: \.offset) { _, log in
-                            Text(log)
+                    LazyVStack(alignment: .leading, spacing: loggernobs ? 1 : 8) {
+                        let rows = logger.logs
+                        ForEach(rows.indices, id: \.self) { index in
+                            Text(rows[index])
                                 .font(.system(size: 13, design: .monospaced))
                                 .lineSpacing(1)
                                 .textSelection(.enabled)
                                 .onTapGesture {
-                                    UIPasteboard.general.string = log
+                                    UIPasteboard.general.string = loggernobs
+                                        ? logger.logs.joined(separator: "\n") : rows[index]
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 }
                         }

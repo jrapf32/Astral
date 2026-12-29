@@ -331,11 +331,14 @@ struct SettingsView: View {
     
     private func clearKcacheData() {
         let fm = FileManager.default
-        
+        guard let docsPath = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            mgr.logmsg("Cannot clear cache: Documents directory unavailable")
+            return
+        }
+
         UserDefaults.standard.removeObject(forKey: "lara.kernelcache_path")
         UserDefaults.standard.removeObject(forKey: "lara.kernelcache_size")
         
-        let docsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let kernelcacheDocPath = docsPath.appendingPathComponent("kernelcache")
         
         do {

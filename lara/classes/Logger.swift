@@ -18,6 +18,9 @@ import SwiftUI
 
 let globallogger = Logger()
 
+#if compiler(>=6.2)
+nonisolated
+#endif
 class Logger: ObservableObject {
     @Published var logs: [String] = []
 
@@ -25,15 +28,19 @@ class Logger: ObservableObject {
     private var repeatCount = 0
     private var lastwasdivider = false
     private var pendingdivider = false
-    private var stdoutpipe: Pipe?
-    private var panding = ""
+    private let captureQueue = DispatchQueue(label: "lara.console.capture")
+    private var reader: DispatchSourceRead?
+    private var pendingBytes: [UInt8] = []
+    private var truncatedLine = false
     private var ogstdout: Int32 = -1
     private var ogstderr: Int32 = -1
     // Keep the descriptor valid for the entire write, including partial writes.
     private let fileLock = NSLock()
     private var logfileurl: URL?
     private var logfilehandle: FileHandle?
-    private let nobullshitkey = "loggernobullshit"
+    private var dividersDisabled: Bool {
+        (UserDefaults.standard.object(forKey: "loggerNoBS") as? Bool) ?? true
+    }
     private let ignoredlogsubstrings = [
         "Faulty glyph",
         "outline detected - replacing with a space/null glyph",
@@ -117,7 +124,7 @@ class Logger: ObservableObject {
 
     func log(_ message: String) {
         DispatchQueue.main.async {
-            let grouped = !UserDefaults.standard.bool(forKey: self.nobullshitkey)
+            let grouped = !self.dividersDisabled
             if grouped && self.pendingdivider {
                 self.beginGroup()
             }
@@ -150,12 +157,12 @@ class Logger: ObservableObject {
     }
 
     func divider() {
-        if UserDefaults.standard.bool(forKey: nobullshitkey) { return }
+        if dividersDisabled { return }
         DispatchQueue.main.async { self.beginGroup() }
     }
 
     func enclosedlog(_ message: String) {
-        if UserDefaults.standard.bool(forKey: nobullshitkey) {
+        if dividersDisabled {
             log(message)
             return
         }
@@ -169,7 +176,7 @@ class Logger: ObservableObject {
     }
 
     func flushdivider() {
-        if UserDefaults.standard.bool(forKey: nobullshitkey) { return }
+        if dividersDisabled { return }
         DispatchQueue.main.async {
             if self.pendingdivider { self.beginGroup() }
         }
@@ -196,84 +203,153 @@ class Logger: ObservableObject {
         }
     }
 
+    private func redirect(_ source: Int32, to destination: Int32) -> Bool {
+        while Darwin.dup2(source, destination) == -1 {
+            if errno != EINTR { return false }
+        }
+        return true
+    }
+
     func capture() {
-        if stdoutpipe != nil { return }
-        reopenlogfileondemand()
+        captureQueue.sync {
+            guard reader == nil else { return }
+            reopenlogfileondemand()
 
-        let pipe = Pipe()
-        stdoutpipe = pipe
+            // Save both destinations before changing either standard descriptor.
+            let out = Darwin.dup(STDOUT_FILENO)
+            guard out >= 0 else { return }
+            let err = Darwin.dup(STDERR_FILENO)
+            guard err >= 0 else {
+                Darwin.close(out)
+                return
+            }
+            var ends: [Int32] = [-1, -1]
+            guard Darwin.pipe(&ends) == 0 else {
+                Darwin.close(out)
+                Darwin.close(err)
+                return
+            }
+            let input = ends[0], output = ends[1]
+            defer { Darwin.close(output) }
+            let flags = fcntl(input, F_GETFL)
+            guard flags >= 0, fcntl(input, F_SETFL, flags | O_NONBLOCK) == 0,
+                  redirect(output, to: STDOUT_FILENO) else {
+                Darwin.close(input)
+                Darwin.close(out)
+                Darwin.close(err)
+                return
+            }
 
-        ogstdout = dup(STDOUT_FILENO)
-        ogstderr = dup(STDERR_FILENO)
-
-        setvbuf(stdout, nil, _IOLBF, 0)
-        setvbuf(stderr, nil, _IOLBF, 0)
-
-        dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
-        dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
-
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty { return }
-            guard let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty else { return }
-            self?.appendraw(chunk)
+            let capturesError = redirect(output, to: STDERR_FILENO)
+            if !capturesError && redirect(out, to: STDOUT_FILENO) {
+                Darwin.close(input)
+                Darwin.close(out)
+                Darwin.close(err)
+                return
+            }
+            // If rollback failed, keep draining stdout until it can be restored.
+            ogstdout = out
+            if capturesError { ogstderr = err } else { Darwin.close(err) }
+            let source = DispatchSource.makeReadSource(fileDescriptor: input, queue: captureQueue)
+            source.setEventHandler { [weak self] in
+                guard let self, self.reader?.handle == UInt(input) else { return }
+                self.drain(input, finishing: false)
+            }
+            source.setCancelHandler { Darwin.close(input) }
+            reader = source
+            source.resume()
         }
     }
 
     func stopcapture() {
-        guard let pipe = stdoutpipe else { return }
-        pipe.fileHandleForReading.readabilityHandler = nil
+        // Flush outside the reader queue so it can drain a full pipe.
+        _ = fflush(stdout)
+        _ = fflush(stderr)
+        captureQueue.sync {
+            guard let source = reader else { return }
+            if ogstderr >= 0 {
+                guard redirect(ogstderr, to: STDERR_FILENO) else { return }
+                Darwin.close(ogstderr)
+                ogstderr = -1
+            }
+            if ogstdout >= 0 {
+                guard redirect(ogstdout, to: STDOUT_FILENO) else { return }
+            }
+            reader = nil
+            drain(Int32(source.handle), finishing: true)
+            source.cancel()
+            if ogstdout >= 0 {
+                Darwin.close(ogstdout)
+                ogstdout = -1
+            }
 
-        if ogstdout != -1 {
-            dup2(ogstdout, STDOUT_FILENO)
-            close(ogstdout)
-            ogstdout = -1
-        }
-        if ogstderr != -1 {
-            dup2(ogstderr, STDERR_FILENO)
-            close(ogstderr)
-            ogstderr = -1
-        }
-
-        try? pipe.fileHandleForWriting.close()
-        try? pipe.fileHandleForReading.close()
-        stdoutpipe = nil
-
-        fileLock.lock()
-        defer { fileLock.unlock() }
-        if let handle = logfilehandle {
-            try? handle.synchronize()
-            try? handle.close()
+            fileLock.lock()
+            defer { fileLock.unlock() }
+            try? logfilehandle?.synchronize()
+            try? logfilehandle?.close()
             logfilehandle = nil
         }
     }
 
-    private func appendraw(_ chunk: String) {
-        var text = panding + chunk
-        var lines = text.components(separatedBy: "\n")
-        panding = lines.removeLast()
-        if !lines.isEmpty {
-            let filtered = lines.filter { !shouldignore($0) }
-            guard !filtered.isEmpty else { return }
-            DispatchQueue.main.async {
-                self.logs.append(contentsOf: filtered)
-                self.trimRows()
-                // Captured output must not become the target of a prior repeat count.
-                self.beginGroup()
+    // Only the serial reader queue touches pending bytes. Split before decoding
+    // so a UTF-8 scalar spanning two reads is preserved.
+    private func drain(_ input: Int32, finishing: Bool) {
+        var bytes = [UInt8](repeating: 0, count: 8192)
+        var lines: [String] = []
+        func finishLine() {
+            let text = String(decoding: pendingBytes, as: UTF8.self)
+                + (truncatedLine ? " … [truncated]" : "")
+            pendingBytes.removeAll(keepingCapacity: true)
+            truncatedLine = false
+            if !shouldignore(text) { lines.append(text) }
+        }
+
+        // Yield between batches even when a producer writes continuously.
+        for _ in 0..<16 {
+            let count = bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Int in
+                guard let base = buffer.baseAddress else { return 0 }
+                return Darwin.read(input, base, buffer.count)
             }
-            appendtofile(filtered)
-            for line in filtered {
-                emit(line)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { break }
+            for byte in bytes.prefix(count) {
+                if byte == 10 {
+                    finishLine()
+                } else if pendingBytes.count < 65536 {
+                    pendingBytes.append(byte)
+                } else {
+                    truncatedLine = true
+                }
             }
         }
+        if finishing && !pendingBytes.isEmpty { finishLine() }
+        guard !lines.isEmpty else { return }
+        let batch = lines
+        DispatchQueue.main.async {
+            self.logs.append(contentsOf: batch)
+            self.trimRows()
+            self.beginGroup()
+        }
+        appendtofile(batch)
+        for line in batch { forward(line) }
     }
 
     private func emit(_ message: String) {
-        if shouldignore(message) { return }
-        guard ogstdout != -1 else { return }
-        let line = message + "\n"
-        line.withCString { ptr in
-            _ = Darwin.write(ogstdout, ptr, strlen(ptr))
+        guard !shouldignore(message) else { return }
+        captureQueue.async { self.forward(message) }
+    }
+
+    private func forward(_ message: String) {
+        guard ogstdout >= 0 else { return }
+        Data((message + "\n").utf8).withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            var offset = 0
+            while offset < buffer.count {
+                let n = Darwin.write(ogstdout, base.advanced(by: offset), buffer.count - offset)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return }
+                offset += n
+            }
         }
     }
 
