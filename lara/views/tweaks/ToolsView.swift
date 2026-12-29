@@ -184,11 +184,11 @@ struct ToolsView: View {
                 } label: {
                     Text("Pocket Poster Helper")
                 }
-                .disabled(!pocketPosterAvailable || !mgr.sbxready)
+                .disabled(true)  // Pocket Poster not supported yet
             } header: {
                 Text("Pocket Poster")
             } footer: {
-                Text(pocketPosterAvailable ? "Get the needed hashes for Pocket Poster without the need of a PC." : "Pocket Poster is unavailable in this build.")
+                Text("Pocket Poster is unavailable in this build.")
             }
             
             Section {

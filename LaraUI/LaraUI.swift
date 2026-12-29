@@ -337,7 +337,9 @@ public class laramgr: ObservableObject {
 public var sbProc: SBProcStub? = SBProcStub()
     public var eligibilitystate: [String: Any] = [:]
 
-    public func respring() {}
+    public func respring() {
+        logmsg("Respring is not available in this UI build (stub)")
+    }
     public func logmsg(_ msg: String) { print(msg) }
 
     public func lara_overwritefile(target: String, data: Data) -> (ok: Bool, error: String?, message: String?) {
@@ -369,7 +371,14 @@ public var sbProc: SBProcStub? = SBProcStub()
     public func removeItem(_ path: String) -> Bool { false }
     public func apfsown(_ path: String) -> Bool { false }
     public func sbxissuetoken(extClass: String, path: String) -> String? {
-        guard let cstr = sbx_issue_token(extClass, path) else { return nil }
+        guard sbxready else {
+            logmsg("Sandbox token issuance unavailable: SBX not ready")
+            return nil
+        }
+        guard let cstr = sbx_issue_token(extClass, path) else {
+            logmsg("sbx_issue_token returned nil")
+            return nil
+        }
         defer { sbx_freestr(cstr) }
         return String(cString: cstr)
     }

@@ -197,6 +197,8 @@ struct VarCleanView: View {
 private func loadvarcleangroups() -> [varcleangroup] {
     var error: NSError?
     guard let rules = VarCleanBridge.loadRulesNamed("VarCleanRules", in: .main, error: &error) else {
+        // Rules resource missing in this build — not an empty scan
+        print("VarClean: rules resource missing")
         return []
     }
 
