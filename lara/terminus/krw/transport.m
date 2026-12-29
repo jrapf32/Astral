@@ -88,7 +88,6 @@ static NSString *KRWModelOperationName(KRWModelOperation operation) {
 @property(nonatomic, strong) NSDictionary *options;
 @property(nonatomic, strong) NSData *data;
 @property(nonatomic, strong) NSURL *url;
-@property(nonatomic, strong, nullable) NSURL *cloneDirectory;
 @property(nonatomic) NSUInteger sequence;
 @property(nonatomic) KRWModelOperation operation;
 @property(nonatomic) BOOL claimed;
@@ -308,7 +307,6 @@ static BOOL KRWDirectLoadClonedModel(
     NSUInteger _unloadFailureCount;
     NSString *_lastUnloadFailure;
     NSURL *_modelDirectory;
-    NSString *_loggedCloneParent;
     NSString *_cloneArchitecture;
     NSData *_cloneMLIR;
     NSData *_legacyCloneMLIR;
@@ -458,10 +456,6 @@ static BOOL KRWDirectLoadClonedModel(
                     KRWRemoveHeldObject(_heldObjects, ticket.data);
                     [[NSFileManager defaultManager] removeItemAtURL:ticket.url
                                                               error:nil];
-                    if (ticket.cloneDirectory) {
-                        [[NSFileManager defaultManager]
-                            removeItemAtURL:ticket.cloneDirectory error:nil];
-                    }
                 } else {
                     failure = [NSString stringWithFormat:
                         @"unload seq=%lu operation=%@ left handle %llu (%@)",
@@ -493,7 +487,6 @@ static BOOL KRWDirectLoadClonedModel(
                                       options:(NSDictionary *)options
                                          data:(NSData *)data
                                           url:(NSURL *)url
-                              cloneDirectory:(nullable NSURL *)cloneDirectory
                                      sequence:(NSUInteger)sequence
                                     operation:(KRWModelOperation)operation {
     KRWModelUnloadTicket *ticket = [KRWModelUnloadTicket new];
@@ -501,7 +494,6 @@ static BOOL KRWDirectLoadClonedModel(
     ticket.options = options;
     ticket.data = data;
     ticket.url = url;
-    ticket.cloneDirectory = cloneDirectory;
     ticket.sequence = sequence;
     ticket.operation = operation;
 
@@ -631,64 +623,6 @@ static BOOL KRWDirectLoadClonedModel(
     return YES;
 }
 
-- (void)logClonePathOnce:(NSString *)cloneDirectory
-           architecture:(NSString *)architecture {
-    NSString *parent = [cloneDirectory stringByDeletingLastPathComponent];
-    @synchronized (self) {
-        if ([_loggedCloneParent isEqualToString:parent]) return;
-        _loggedCloneParent = [parent copy];
-    }
-    fprintf(stderr, "(ane) clone=%s parent=%s arch=%s\n",
-            cloneDirectory.fileSystemRepresentation,
-            parent.fileSystemRepresentation,
-            architecture.UTF8String ?: "?");
-}
-
-- (void)purgeStaleClonesInDirectory:(NSString *)cloneDirectory
-                       architecture:(NSString *)architecture {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *parent = [cloneDirectory stringByDeletingLastPathComponent];
-    NSError *listError = nil;
-    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:parent
-                                                           error:&listError];
-    if (!entries) {
-        static BOOL warned = NO;
-        if (!warned) {
-            warned = YES;
-            fprintf(stderr, "(ane) clone purge list failed parent=%s err=%s\n",
-                    parent.fileSystemRepresentation,
-                    listError.localizedDescription.UTF8String ?: "unknown");
-        }
-        return;
-    }
-    NSString *carrierName = [NSString stringWithFormat:
-        @"carrier.%@.espresso.hwx", architecture.uppercaseString];
-    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-300.0];
-    NSUInteger removed = 0, failed = 0;
-    for (NSString *name in entries) {
-        NSString *path = [parent stringByAppendingPathComponent:name];
-        if ([path isEqualToString:cloneDirectory]) continue;
-        NSDictionary<NSFileAttributeKey, id> *attrs =
-            [fm attributesOfItemAtPath:path error:nil];
-        if (![attrs[NSFileType] isEqual:NSFileTypeDirectory]) continue;
-        NSDate *modified = attrs[NSFileModificationDate];
-        if (!modified || [modified compare:cutoff] == NSOrderedDescending) continue;
-        NSString *carrier = [path stringByAppendingPathComponent:carrierName];
-        if (![fm fileExistsAtPath:carrier]) continue;
-        NSError *removeError = nil;
-        if ([fm removeItemAtPath:path error:&removeError]) {
-            ++removed;
-        } else {
-            ++failed;
-        }
-    }
-    if (removed || failed) {
-        fprintf(stderr, "(ane) purged %lu stale clone dirs, failed %lu in %s\n",
-                (unsigned long)removed, (unsigned long)failed,
-                parent.fileSystemRepresentation);
-    }
-}
-
 - (KRWModelLoadResult *)loadClonedModelData:(NSData *)data
                                    operation:(KRWModelOperation)operation
                                        error:(NSError **)error {
@@ -815,9 +749,6 @@ static BOOL KRWDirectLoadClonedModel(
 
     NSString *cloneDirectory =
         [compiledInput stringByDeletingLastPathComponent];
-    [self logClonePathOnce:cloneDirectory architecture:architecture];
-    [self purgeStaleClonesInDirectory:cloneDirectory
-                         architecture:architecture];
     NSString *clonedCarrierPath = [cloneDirectory
         stringByAppendingPathComponent:carrierName];
     NSURL *clonedCarrierURL =
@@ -831,7 +762,6 @@ static BOOL KRWDirectLoadClonedModel(
         constantsKey);
     if (!model || ![model respondsToSelector:_handleSelector]) {
         [fileManager removeItemAtURL:packageURL error:nil];
-        [fileManager removeItemAtPath:cloneDirectory error:nil];
         if (error) *error = KRWTransportError(
             27, @"failed to construct cloned ANE carrier model");
         return nil;
@@ -847,7 +777,6 @@ static BOOL KRWDirectLoadClonedModel(
         _client, connectionSelector, model, options);
     if (!loadConnection) {
         [fileManager removeItemAtURL:packageURL error:nil];
-        [fileManager removeItemAtPath:cloneDirectory error:nil];
         if (error) *error = KRWTransportError(
             28, @"failed to select aned connection for cloned carrier");
         return nil;
@@ -894,15 +823,13 @@ static BOOL KRWDirectLoadClonedModel(
     NSArray *loadObjects = @[packageURL, model, options, data];
     if (programHandle != 0) {
         result.unloadTicket = [self scheduleUnloadModel:model
-            options:options data:data url:packageURL
-            cloneDirectory:[NSURL fileURLWithPath:cloneDirectory isDirectory:YES]
-            sequence:sequence operation:operation];
+            options:options data:data url:packageURL sequence:sequence
+            operation:operation];
     } else {
         for (id object in loadObjects) {
             KRWRemoveHeldObject(_heldObjects, object);
         }
         [fileManager removeItemAtURL:packageURL error:nil];
-        [fileManager removeItemAtPath:cloneDirectory error:nil];
     }
     return result;
 }
@@ -1053,8 +980,8 @@ static BOOL KRWDirectLoadClonedModel(
             NSArray *loadObjects = @[url, model, options, data];
             if (result.programHandle != 0) {
                 result.unloadTicket = [self scheduleUnloadModel:model
-                    options:options data:data url:url cloneDirectory:nil
-                    sequence:_sequence operation:operation];
+                    options:options data:data url:url sequence:_sequence
+                    operation:operation];
             } else {
                 for (id object in loadObjects) {
                     KRWRemoveHeldObject(_heldObjects, object);

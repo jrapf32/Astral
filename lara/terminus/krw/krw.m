@@ -153,6 +153,17 @@ static NSDictionary<NSString *, NSNumber *> *KernelLayoutRecord(
         @"socket_aperture_count": @(layout->socketApertureCountPointer),
         @"socket_aperture_table": @(layout->socketApertureTablePointer),
         @"socket_debug": @(layout->socketDebug),
+        @"remotecall_lock_return": @(layout->remoteCallTROLockReturn),
+        @"remotecall_spill_from_fp": @(layout->remoteCallTROSpillFromFP),
+        @"remotecall_thread_mutex": @(layout->remoteCallThreadMutexOffset),
+        @"remotecall_thread_ctid": @(layout->remoteCallThreadCtidOffset),
+        @"remotecall_thread_ipc_active":
+            @(layout->remoteCallThreadIPCActiveOffset),
+        @"remotecall_thread_ast": @(layout->remoteCallThreadASTOffset),
+        @"remotecall_task_exc_guard":
+            @(layout->remoteCallTaskExcGuardOffset),
+        @"remotecall_exception_action_size":
+            @(layout->remoteCallExceptionActionSize),
         @"bulk_control": @(layout->bulkReadControlBase),
         @"bulk_data": @(layout->bulkReadDataBase),
         @"ack_control": @(layout->bulkReadAckControlBase),
@@ -186,6 +197,13 @@ static BOOL KernelLayoutFromRecord(NSDictionary *record,
     uint64_t readHighPlane = 0;
     uint64_t writeLowPlane = 0;
     uint64_t writeHighPlane = 0;
+    uint64_t remoteSpill = 0;
+    uint64_t remoteMutex = 0;
+    uint64_t remoteCtid = 0;
+    uint64_t remoteIPCActive = 0;
+    uint64_t remoteAST = 0;
+    uint64_t remoteTaskExcGuard = 0;
+    uint64_t remoteActionSize = 0;
     BOOL loaded =
         KernelLayoutValue(record, @"static_kernel_base",
                           &layout->staticKernelBase) &&
@@ -209,6 +227,22 @@ static BOOL KernelLayoutFromRecord(NSDictionary *record,
         KernelLayoutValue(record, @"socket_aperture_table",
                           &layout->socketApertureTablePointer) &&
         KernelLayoutValue(record, @"socket_debug", &layout->socketDebug) &&
+        KernelLayoutValue(record, @"remotecall_lock_return",
+                          &layout->remoteCallTROLockReturn) &&
+        KernelLayoutValue(record, @"remotecall_spill_from_fp",
+                          &remoteSpill) &&
+        KernelLayoutValue(record, @"remotecall_thread_mutex",
+                          &remoteMutex) &&
+        KernelLayoutValue(record, @"remotecall_thread_ctid",
+                          &remoteCtid) &&
+        KernelLayoutValue(record, @"remotecall_thread_ipc_active",
+                          &remoteIPCActive) &&
+        KernelLayoutValue(record, @"remotecall_thread_ast",
+                          &remoteAST) &&
+        KernelLayoutValue(record, @"remotecall_task_exc_guard",
+                          &remoteTaskExcGuard) &&
+        KernelLayoutValue(record, @"remotecall_exception_action_size",
+                          &remoteActionSize) &&
         KernelLayoutValue(record, @"bulk_control",
                           &layout->bulkReadControlBase) &&
         KernelLayoutValue(record, @"bulk_data",
@@ -225,13 +259,25 @@ static BOOL KernelLayoutFromRecord(NSDictionary *record,
         KernelLayoutValue(record, @"write_high_plane", &writeHighPlane) &&
         aneGeneration <= UINT32_MAX && readPostLink <= UINT32_MAX &&
         readLowPlane <= UINT32_MAX && readHighPlane <= UINT32_MAX &&
-        writeLowPlane <= UINT32_MAX && writeHighPlane <= UINT32_MAX;
+        writeLowPlane <= UINT32_MAX && writeHighPlane <= UINT32_MAX &&
+        remoteSpill <= UINT32_MAX && remoteMutex <= UINT32_MAX &&
+        remoteCtid <= UINT32_MAX && remoteIPCActive <= UINT32_MAX &&
+        remoteAST <= UINT32_MAX && remoteTaskExcGuard <= UINT32_MAX &&
+        remoteActionSize <= UINT32_MAX;
     layout->aneGeneration = (uint32_t)aneGeneration;
     layout->readPostObjectLinkOffset = (uint32_t)readPostLink;
     layout->readSinkLowPlane = (uint32_t)readLowPlane;
     layout->readSinkHighPlane = (uint32_t)readHighPlane;
     layout->writeLowPlane = (uint32_t)writeLowPlane;
     layout->writeHighPlane = (uint32_t)writeHighPlane;
+    layout->remoteCallTROSpillFromFP = (uint32_t)remoteSpill;
+    layout->remoteCallThreadMutexOffset = (uint32_t)remoteMutex;
+    layout->remoteCallThreadCtidOffset = (uint32_t)remoteCtid;
+    layout->remoteCallThreadIPCActiveOffset = (uint32_t)remoteIPCActive;
+    layout->remoteCallThreadASTOffset = (uint32_t)remoteAST;
+    layout->remoteCallTaskExcGuardOffset =
+        (uint32_t)remoteTaskExcGuard;
+    layout->remoteCallExceptionActionSize = (uint32_t)remoteActionSize;
     return loaded;
 }
 
@@ -447,7 +493,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
         return;
     }
     NSMutableDictionary<NSString *, id> *record = [@{
-        @"schema": @3,
+        @"schema": @4,
         @"machine": machine,
         @"build": build,
         @"slide": @(slide),
@@ -645,7 +691,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     uint64_t base = 0;
     BOOL haveSlide = NO;
     KRWKernelLayout cachedLayout = {0};
-    if ([cached[@"schema"] unsignedIntValue] == 3 &&
+    if ([cached[@"schema"] unsignedIntValue] == 4 &&
         [cached[@"machine"] isEqualToString:machine] &&
         [cached[@"build"] isEqualToString:build] &&
         BootBindingMatches(cached, binding) &&

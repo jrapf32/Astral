@@ -33,6 +33,14 @@ typedef struct {
     uint64_t socketApertureCountPointer;
     uint64_t socketApertureTablePointer;
     uint64_t socketDebug;
+    uint64_t remoteCallTROLockReturn;
+    uint32_t remoteCallTROSpillFromFP;
+    uint32_t remoteCallThreadMutexOffset;
+    uint32_t remoteCallThreadCtidOffset;
+    uint32_t remoteCallThreadIPCActiveOffset;
+    uint32_t remoteCallThreadASTOffset;
+    uint32_t remoteCallTaskExcGuardOffset;
+    uint32_t remoteCallExceptionActionSize;
     uint64_t bulkReadControlBase;
     uint64_t bulkReadDataBase;
     uint64_t bulkReadAckControlBase;

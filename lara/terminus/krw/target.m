@@ -126,21 +126,6 @@ BOOL KRWReadANECPUSubtype(
     else if ([architecture isEqualToString:@"h18"]) *subtype = 10;
     else if ([architecture isEqualToString:@"h18g"] ||
              [architecture isEqualToString:@"h19"]) *subtype = 11;
-    else if (architecture.length > 3 &&
-             [architecture hasSuffix:@"g"]) {
-        // M-series devices report a "g" variant of their base generation;
-        // the driver maps them to the same HWX CPU subtype.
-        NSString *base = [architecture substringToIndex:
-            architecture.length - 1];
-        if ([base isEqualToString:@"h12"]) *subtype = 3;
-        else if ([base isEqualToString:@"h13"]) *subtype = 4;
-        else if ([base isEqualToString:@"h14"]) *subtype = 5;
-        else if ([base isEqualToString:@"h15"]) *subtype = 6;
-        else if ([base isEqualToString:@"h16"]) *subtype = 7;
-        else if ([base isEqualToString:@"h17"]) *subtype = 9;
-        else if ([base isEqualToString:@"h18"]) *subtype = 10;
-        else if ([base isEqualToString:@"h19"]) *subtype = 11;
-    }
     if (*subtype) return YES;
     return KRWTargetFail(errorMessage, [NSString stringWithFormat:
         @"the ANE device architecture is unsupported: %@",
@@ -193,8 +178,12 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
     configured.readSinkHighPlane = layout->readSinkHighPlane;
     configured.writeLowPlane = layout->writeLowPlane;
     configured.writeHighPlane = layout->writeHighPlane;
-    configured.socketCompatible = legacyGeometry &&
-        (layout->staticKernelBase >> 40) == 0xffffff;
+    const uint64_t addressPrefix = layout->staticKernelBase >> 40;
+    configured.socketCompatible =
+        (addressPrefix == 0xffffff || addressPrefix == 0xfffffe) &&
+        layout->socketPIDHashDescriptor &&
+        layout->socketApertureCountPointer &&
+        layout->socketApertureTablePointer && layout->socketDebug;
 
     // The live ANE service supplies the subtype. The exact kernelcache
     // supplies the plane geometry. Together they select one sealed carrier
@@ -203,15 +192,7 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
     const KRWTemplate *zero = &kZeroGeneric;
     switch (hwxCPUSubtype) {
         case 3:
-            if (!legacyGeometry) {
-                // 27.0.x received the 237/238 sink. The sealed H12 carrier
-                // has 235/236 maps; the generic read graph and two-map zero
-                // carrier are the set that completes on this driver code.
-                configured.transientZeroWrite = YES;
-                configured.zeroMapCount = 2;
-                zero = &kZeroRedirect;
-                break;
-            }
+            if (!legacyGeometry) break;
             configured.readCarrierKind = KRWReadCarrierNative;
             configured.transientZeroWrite = YES;
             configured.zeroMapCount = 1;
@@ -261,9 +242,6 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
             break;
         case 10:
         case 11:
-            // Keep the proven generic read/zero carriers for H18/A19.
-            // The generated S10 carriers make the ANE driver enter an
-            // out-of-bounds populateBindIO trap on 24B119 (aned panic).
             configured.transientZeroWrite = redirectGeometry;
             configured.zeroMapCount = redirectGeometry ? 2 : 1;
             zero = redirectGeometry ? &kZeroRedirect : &kZeroGeneric;
@@ -300,6 +278,21 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
     configured.socketApertureTablePointer =
         layout->socketApertureTablePointer;
     configured.socketDebug = layout->socketDebug;
+    configured.remoteCallTROLockReturn = layout->remoteCallTROLockReturn;
+    configured.remoteCallTROSpillFromFP =
+        layout->remoteCallTROSpillFromFP;
+    configured.remoteCallThreadMutexOffset =
+        layout->remoteCallThreadMutexOffset;
+    configured.remoteCallThreadCtidOffset =
+        layout->remoteCallThreadCtidOffset;
+    configured.remoteCallThreadIPCActiveOffset =
+        layout->remoteCallThreadIPCActiveOffset;
+    configured.remoteCallThreadASTOffset =
+        layout->remoteCallThreadASTOffset;
+    configured.remoteCallTaskExcGuardOffset =
+        layout->remoteCallTaskExcGuardOffset;
+    configured.remoteCallExceptionActionSize =
+        layout->remoteCallExceptionActionSize;
     configured.bulkReadControlBase = layout->bulkReadControlBase;
     configured.bulkReadDataBase = layout->bulkReadDataBase;
     configured.bulkReadFlavor = 3;
