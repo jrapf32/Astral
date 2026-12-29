@@ -38,6 +38,7 @@ typedef struct {
 
 static uint64_t s_gravity_ptrs[8];
 static volatile int s_gravity_ptr_count = 0;
+static volatile bool s_gravity_animation_active = false;
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
 static const double kGravityLiteSnapshotScale = 1.22;
 
@@ -1451,10 +1452,80 @@ static bool gl_build_group_snapshot(uint64_t groups,
     return true;
 }
 
-// In-place UIKit dynamics: keep each SBIconView inside its own SBIconListView
-// and run a per-page animator against the page bounds. Moving real icon views
-// into overlays broke SpringBoard's page purging/layout and leaked icons onto
-// other pages after Gravity stopped.
+static uint64_t gl_double_number(double value)
+{
+    uint64_t cls = r_class("NSNumber");
+    if (!r_is_objc_ptr(cls)) return 0;
+    return r_msg2_main_raw(cls, "numberWithDouble:", &value, sizeof(value),
+                           NULL, 0, NULL, 0, NULL, 0);
+}
+
+static uint64_t gl_keyframe_animation(const char *keyPath, const double *values,
+                                      const double *times, int count, double duration)
+{
+    if (!keyPath || !values || count <= 0) return 0;
+    uint64_t cls = r_class("CAKeyframeAnimation");
+    if (!r_is_objc_ptr(cls)) return 0;
+    uint64_t path = r_cfstr(keyPath);
+    if (!path) return 0;
+    uint64_t anim = r_msg2(cls, "alloc", 0, 0, 0, 0);
+    if (r_is_objc_ptr(anim))
+        anim = r_msg2_main(anim, "init", 0, 0, 0, 0);
+    if (r_is_objc_ptr(anim) && r_responds_main(anim, "setKeyPath:"))
+        r_msg2_main(anim, "setKeyPath:", path, 0, 0, 0);
+    r_release(path);
+    if (!r_is_objc_ptr(anim)) return 0;
+    uint64_t vals = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(vals)) { r_release(anim); return 0; }
+    for (int i = 0; i < count; i++) {
+        uint64_t num = gl_double_number(values[i]);
+        if (r_is_objc_ptr(num)) gl_array_add(vals, num);
+    }
+    r_msg2_main(anim, "setValues:", vals, 0, 0, 0);
+    r_release(vals);
+    if (times) {
+        uint64_t tarr = gl_new_remote("NSMutableArray");
+        if (r_is_objc_ptr(tarr)) {
+            for (int i = 0; i < count; i++) {
+                uint64_t num = gl_double_number(times[i]);
+                if (r_is_objc_ptr(num)) gl_array_add(tarr, num);
+            }
+            r_msg2_main(anim, "setTimes:", tarr, 0, 0, 0);
+            r_release(tarr);
+        }
+    }
+    gl_set_double(anim, "setDuration:", duration);
+    uint64_t forwards = r_cfstr("forwards");
+    if (forwards) {
+        r_msg2_main(anim, "setFillMode:", forwards, 0, 0, 0);
+        r_release(forwards);
+    }
+    gl_set_bool(anim, "setRemovedOnCompletion:", false);
+    return anim;
+}
+
+static void gl_remove_gravity_animations(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return;
+    uint64_t layer = gl_safe_msg(view, "layer", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(layer)) return;
+    const char *keys[] = { "laraGravityFall", "laraGravitySpin", NULL };
+    for (int i = 0; keys[i]; i++) {
+        uint64_t key = r_cfstr(keys[i]);
+        if (key) {
+            if (r_responds_main(layer, "removeAnimationForKey:"))
+                r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);
+            r_release(key);
+        }
+    }
+}
+
+// Gravity is applied as persistent Core Animation keyframes on each icon's
+// view transform. SpringBoard lays icon views out again when a page is swiped;
+// that overwrote UIDynamicAnimator's center positions and put icons back in the
+// grid. A model transform translation plus a forwards-filling keyframe
+// animation survives page layout passes and keeps the fallen icons on every
+// page.
 static bool gl_build_group_in_place(uint64_t groups,
                                     uint64_t listView,
                                     uint64_t iconViewCls,
@@ -1465,12 +1536,12 @@ static bool gl_build_group_in_place(uint64_t groups,
     uint64_t iconViews[ICON_CAP] = {0};
     int iconCount = ch_list_view_icon_views(listView, iconViews, ICON_CAP, true);
     if (iconCount <= 0) {
-        ch_logf("[GRAVITY] in-place: no SBIconViews on this page\n");
+        ch_logf("[GRAVITY] keyframes: no SBIconViews on this page\n");
         return false;
     }
     GL_CGRect pageBounds = {0};
     if (!gl_get_rect(listView, "bounds", &pageBounds) || !gl_rect_valid(pageBounds)) {
-        ch_logf("[GRAVITY] in-place: invalid page bounds\n");
+        ch_logf("[GRAVITY] keyframes: invalid page bounds\n");
         return false;
     }
 
@@ -1487,74 +1558,81 @@ static bool gl_build_group_in_place(uint64_t groups,
         return false;
     }
 
+    uint64_t fallKey = r_cfstr("laraGravityFall");
+    uint64_t spinKey = r_cfstr("laraGravitySpin");
     int added = 0;
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = iconViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
         if (!r_is_objc_ptr(parent) || parent != listView) continue;
-        GL_CGRect originalFrame;
+        GL_CGRect frame;
         GL_CGRect iconBounds;
-        if (!gl_get_rect(icon, "frame", &originalFrame) ||
+        if (!gl_get_rect(icon, "frame", &frame) ||
             !gl_get_rect(icon, "bounds", &iconBounds) ||
-            !gl_rect_valid(originalFrame) || !gl_rect_valid(iconBounds)) continue;
-        uint64_t frameValue = gl_value_with_rect(originalFrame);
-        if (!r_is_objc_ptr(frameValue)) continue;
+            !gl_rect_valid(frame) || !gl_rect_valid(iconBounds)) continue;
+        double maxDrop = pageBounds.h - (frame.y + frame.h);
+        if (maxDrop < 0.0) maxDrop = 0.0;
+        double bounce = config.bounce < 0.0 ? 0.0 : (config.bounce > 1.0 ? 1.0 : config.bounce);
+        double bounceH = 2.0 + bounce * 12.0;
+        double d = maxDrop;
+        double vals[8] = { 0.0, d * 0.55, d * 0.90, d, d - bounceH,
+                           d, d - bounceH * 0.35, d };
+        double times[8] = { 0.0, 0.34, 0.54, 0.68, 0.78, 0.88, 0.94, 1.0 };
+        double magnitude = config.magnitude > 0.0 ? config.magnitude : 1.0;
+        double duration = (0.62 + d / 1100.0) / (0.5 + magnitude * 0.5);
+        if (duration < 0.35) duration = 0.35;
+        if (duration > 1.8) duration = 1.8;
+
+        gl_remove_gravity_animations(icon);
         gl_reset_transform(icon);
+        GL_CGAffineTransform model = { 1.0, 0.0, 0.0, 1.0, 0.0, d };
+        r_msg2_main_raw(icon, "setTransform:", &model, sizeof(model),
+                        NULL, 0, NULL, 0, NULL, 0);
+
+        uint64_t fall = gl_keyframe_animation("transform.translation.y",
+                                              vals, times, 8, duration);
+        uint64_t layer = gl_safe_msg(icon, "layer", 0, 0, 0, 0);
+        if (r_is_objc_ptr(fall) && r_is_objc_ptr(layer) && r_is_objc_ptr(fallKey)) {
+            r_msg2_main(layer, "addAnimation:forKey:", fall, fallKey, 0, 0);
+            r_release(fall);
+        } else if (r_is_objc_ptr(fall)) {
+            r_release(fall);
+        }
+        if (config.allowsRotation && r_is_objc_ptr(layer) && r_is_objc_ptr(spinKey)) {
+            double base = (((int)(i % 7) - 3) * 0.07);
+            double spinVals[6] = { 0.0, base * 1.8, base * -0.5,
+                                   base * 1.1, base * 0.6, base };
+            double spinTimes[6] = { 0.0, 0.38, 0.62, 0.78, 0.9, 1.0 };
+            uint64_t spin = gl_keyframe_animation("transform.rotation.z",
+                                                  spinVals, spinTimes, 6,
+                                                  duration * 1.05);
+            if (r_is_objc_ptr(spin)) {
+                r_msg2_main(layer, "addAnimation:forKey:", spin, spinKey, 0, 0);
+                r_release(spin);
+            }
+        }
+
+        uint64_t frameValue = gl_value_with_rect(frame);
+        if (!r_is_objc_ptr(frameValue)) continue;
         gl_array_add(icons, icon);
         gl_array_add(liveItems, icon);
         gl_array_add(liveParents, parent);
         gl_array_add(liveFrames, frameValue);
         added++;
     }
+    if (fallKey) r_release(fallKey);
+    if (spinKey) r_release(spinKey);
+
     if (added <= 0) {
-        ch_logf("[GRAVITY] in-place: no visible icons in page\n");
+        ch_logf("[GRAVITY] keyframes: no visible icons in page\n");
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
         return false;
-    }
-
-    uint64_t animator = gl_animator_for_reference_view(listView);
-    if (!r_is_objc_ptr(animator)) {
-        ch_logf("[GRAVITY] in-place: animator failed\n");
-        gl_release(icons); gl_release(liveItems);
-        gl_release(liveParents); gl_release(liveFrames);
-        return false;
-    }
-
-    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", icons);
-    if (r_is_objc_ptr(collision)) {
-        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
-        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
-        gl_release(collision);
-    }
-    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", icons);
-    if (r_is_objc_ptr(itemBehavior)) {
-        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
-        gl_set_double(itemBehavior, "setFriction:", config.friction);
-        gl_set_double(itemBehavior, "setDensity:", 1.0);
-        gl_set_double(itemBehavior, "setResistance:", config.resistance);
-        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
-        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
-        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
-        gl_release(itemBehavior);
-    }
-    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", icons);
-    if (r_is_objc_ptr(gravity)) {
-        gl_set_double(gravity, "setAngle:", M_PI_2);
-        gl_set_double(gravity, "setMagnitude:", config.magnitude);
-        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
-        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
-        if (n < 8) {
-            s_gravity_ptrs[n] = gravity;
-            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
-        }
-        gl_release(gravity);
     }
 
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (r_is_objc_ptr(group)) {
-        gl_dict_set(group, "animator", animator);
         gl_dict_set(group, "icons", icons);
         gl_dict_set(group, "snapshots", icons);
         gl_dict_set(group, "liveItems", liveItems);
@@ -1564,19 +1642,14 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_array_add(groups, group);
         gl_release(group);
     } else {
-        gl_release(animator);
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
         return false;
     }
 
-    uint64_t isRunning = gl_safe_msg(animator, "isRunning", 0, 0, 0, 0) & 0xff;
-    uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
-    ch_logf("[GRAVITY] Captured %s in-place: %d live item(s) (%.0f×%.0f pt), physics=%s behaviors=%llu\n",
-           isDock ? "dock" : "home screen", added,
-           pageBounds.w, pageBounds.h,
-           isRunning ? "running" : "starting", behaviorCount);
-    gl_release(animator);
+    ch_logf("[GRAVITY] Captured %s: %d icon(s) animated (%.0f×%.0f pt, drop=%.0f pt)\n",
+           isDock ? "dock" : "home screen", added, pageBounds.w, pageBounds.h,
+           pageBounds.h);
     gl_release(icons); gl_release(liveItems);
     gl_release(liveParents); gl_release(liveFrames);
     return true;
@@ -1639,6 +1712,7 @@ static bool gl_gravity_stop_inner(void)
         for (uint64_t j = 0; j < n; j++) {
             uint64_t item = gl_array_object(resetItems, j);
             if (!r_is_objc_ptr(item)) continue;
+            gl_remove_gravity_animations(item);
             gl_reset_transform(item);
             restoredIcons++;
         }
@@ -1656,6 +1730,7 @@ static bool gl_gravity_stop_inner(void)
         }
     }
     gl_set_state(ctrl, 0);
+    s_gravity_animation_active = false;
     int orphans = gl_cleanup_gravity_overlays_in_app_windows();
     if (orphans > 0)
         ch_logf("[GRAVITY] Cleaned up %d orphaned overlay(s) and restored %d icons.\n", orphans, restoredIcons);
@@ -1689,6 +1764,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         return false;
     }
     (void)ch_gravity_stop();
+    s_gravity_animation_active = false;
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
 
@@ -1808,6 +1884,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         ch_logf("[GRAVITY] Installing physics behaviors in SpringBoard...\n");
         gl_dict_set(state, "groups", groups);
         gl_set_state(ctrl, state);
+        s_gravity_animation_active = true;
         ch_logf("[GRAVITY] Physics started — groups=%d home=%d dock=%d visiblePages=%d\n",
                built, homeBuilt, dockBuilt, count);
         ch_logf("[WARN] TO STOP GRAVITY: USE APP SWITCHER TO RETURN TO CYANIDE AND DEACTIVATE.\n");
@@ -1910,6 +1987,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     ch_logf("[GRAVITY] Installing physics behaviors in SpringBoard...\n");
     gl_dict_set(state, "groups", groups);
     gl_set_state(ctrl, state);
+    s_gravity_animation_active = true;
     ch_logf("[GRAVITY] Physics started — magnitude=%.1fx, bounce=%.2f, friction=%.2f%s\n",
            config.magnitude, config.bounce, config.friction,
            dockBuilt ? ", dock included" : "");
@@ -1978,6 +2056,9 @@ bool ch_gravity_explosion(double force)
 
 bool ch_gravity_update_angle(double angle, double magnitude)
 {
+    (void)angle;
+    (void)magnitude;
+    if (s_gravity_animation_active) return true;
     int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
     if (count <= 0) return false;
     uint32_t oldSettle = r_settle_us(0);
