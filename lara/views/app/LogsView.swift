@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import Combine
 
 struct LogsView: View {
     @ObservedObject var logger: Logger
