@@ -126,3 +126,4 @@ The links below are for [rooootdev/lara](https://github.com/rooootdev/lara). See
 - 0xjohnny for the OTA Update blocker implementation and the Terminus ANE kernel read/write backend
 - ecc521 for the freed-page KASLR slide resolver used by Terminus
 - forcequit for the Terminus RemoteCall work and layout records
+- [Revealer-team](https://github.com/Revealer-team) for developing [Terminus](https://github.com/Revealer-team/Terminus).
