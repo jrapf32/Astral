@@ -13,6 +13,13 @@ struct StudioChecks {
         precondition(Screen.matching("oled BLACK") == [.appearance])
         precondition(Screen.matching("   ").count == Screen.allCases.count)
         for page in Screen.allCases { precondition(Screen.matching(page.rawValue).contains(page)) }
+        precondition(Screen.matching("apps jit") == [.jit])
+        precondition(Screen.matching("ftp server") == [.tools])
+        precondition(Screen.matching("run exploit") == [.run])
+        var catalog = settings
+        catalog.pins = Screen.allCases
+        let pinned = try Preferences.decode(encoder.encode(catalog))
+        precondition(pinned.pins == Screen.allCases)
         func reject(_ value: Preferences) throws {
             let data = try encoder.encode(value)
             precondition((try? Preferences.decode(data)) == nil)

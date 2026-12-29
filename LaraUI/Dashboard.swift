@@ -101,6 +101,12 @@ struct Dashboard: View {
                 }
                 .listRowBackground(studio.config.accent.wash.background(.black))
             }
+            Section {
+                NavigationLink(value: Screen.run) {
+                    Label("Run Exploit", systemImage: Screen.run.symbol)
+                        .font(.headline).badge("Preview")
+                }
+            }
             Pins()
             Section {
                 UsageGraphs()

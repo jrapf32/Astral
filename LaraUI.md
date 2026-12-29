@@ -16,3 +16,13 @@ Home graphs show the app process, sampled every two seconds while Home is visibl
 - Export a backup, change a setting and restore it. Try an invalid file and confirm existing settings remain.
 - Import a document, preview and share the copy, then delete the copy. Confirm the original is untouched.
 - Check the OLED background, alternate icons and haptic feedback on hardware.
+
+## Tweaks and Run previews
+
+Open Home → Run Exploit or Tweaks → Run Exploit in LaraUI. Run Exploit Preview plays a timer animation. Cancel stops it and Reset clears the completed demo. It has no backend. The activity log records completed simulations.
+
+Tweaks mirrors the top-level menu from terminus-ios27-copy at da4a2be. DarkBoard is under Tools. App names, icons, cards and system data are illustrative. Some controls only change their own selection. Preview selections are temporary, while stars and saved layouts use the existing studio preferences. Theme previews remain available in Library.
+
+- Search for JIT and FTP Server, then pin a result and verify it in Library.
+- Preview the Home Bar and dock, try a keypad tint and switch DarkBoard palettes.
+- Cancel and replay the Run demo. Leave during playback and verify the next visit starts idle.

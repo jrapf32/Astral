@@ -2,6 +2,8 @@ import SwiftUI
 
 struct LayoutPreview: View {
     let draft: LayoutDraft
+    var hideBar = false
+    var clearDock = false
     var body: some View {
         VStack(spacing: 6) {
             Grid(horizontalSpacing: 7, verticalSpacing: 5) {
@@ -23,9 +25,9 @@ struct LayoutPreview: View {
                     }
                 }
                 .padding(7)
-                .background(draft.glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.black.opacity(0.6)), in: Capsule())
+                .background(clearDock ? AnyShapeStyle(Color.clear) : draft.glass ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.black.opacity(0.6)), in: Capsule())
             }
-            Capsule().fill(.white).frame(width: 45, height: 3)
+            Capsule().fill(.white).frame(width: 45, height: 3).opacity(hideBar ? 0 : 1)
         }
         .padding(12).frame(width: 158, height: 224)
         .background(draft.theme.wash.background(.black))

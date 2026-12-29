@@ -70,7 +70,7 @@ struct Event: Identifiable {
 }
 
 enum Area: String, CaseIterable, Identifiable {
-    case home = "Home", customize = "Customize", library = "Library", files = "Files", settings = "Settings"
+    case home = "Home", customize = "Tweaks", library = "Library", files = "Files", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -139,9 +139,19 @@ struct AreaView: View {
                     case .files: LocalFiles()
                     case .customize:
                         List {
-                            ThemeStrip()
-                            pages("Home Screen", [.layout, .themes, .presets])
-                            pages("App", [.appearance, .icons, .haptics])
+                            Section {
+                                Label("Preview only · No system changes", systemImage: "eye")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                StudioLink(screen: .run)
+                                NavigationLink("Appearance previews", value: Screen.layout)
+                            }
+                            pages("Tweak Loader", [.loader])
+                            pages("SpringBoard", [.remote, .glass, .spring])
+                            pages("Lock Screen", [.passcode])
+                            pages("Apps", [.card, .decrypt, .limit, .unblock, .jit])
+                            pages("User Interface", [.zero, .hidden, .gestalt, .fonts, .colors])
+                            pages("System", [.clean, .custom, .ota, .time])
+                            pages("Tools", [.tools, .darkboard])
                         }
                     case .library:
                         List {
@@ -177,6 +187,10 @@ struct AreaView: View {
                     case .icons: IconSettings()
                     case .haptics: FeedbackSettings()
                     case .backup: BackupView()
+                    case .run: RunPreview()
+                    case .darkboard: IconGallery()
+                    case .tools: ExtraToolsPreview()
+                    default: TweakPreview(screen: screen)
                     }
                 }
                 .navigationTitle(screen.rawValue)
