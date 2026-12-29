@@ -80,7 +80,12 @@ struct LaraSpringBoard: LaraEffectRunner {
                 guard let config else { return ch_gravity_stop() }
                 guard ch_gravity_apply_ex(dock, rotation, config.magnitude, bounce, friction,
                                           resistance, angular, explosion) else { return false }
-                return ch_gravity_update_angle(config.angle, config.magnitude)
+                guard ch_gravity_update_angle(config.angle, config.magnitude) else { return false }
+                // Gravity snapshots are added inside each page layer after
+                // Cylinder baked its table. Rebind Cylinder's existing
+                // animations so per-icon effects include those snapshots.
+                _ = cylinder_refresh_in_session()
+                return true
             }
         case .theme(let id, let enabled):
             name = "SnowBoard Lite"

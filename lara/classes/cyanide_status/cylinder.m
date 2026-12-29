@@ -545,7 +545,7 @@ static bool cyl_remove(const CylHome *home)
     if (r_is_objc_ptr(name)) r_release(name);
     cyl_main(home->folderView, "setIconVisibilityHandling:", cyl_send(item[S_HANDLING], "integerValue", 0, 0), 0);
 
-    static const char *const keys[] = { "cylTable", "cylPages", "cylTodo", "cylLoop", "cylStart", "cylStop", "cylNone", CYL_STATE };
+    static const char *const keys[] = { "cylTable", "cylPages", "cylTodo", "cylLoop", "cylStart", "cylStop", "cylBind", "cylNone", CYL_STATE };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) ok = cyl_set(home->layer, keys[i], 0) && ok;
     return ok;
 }
@@ -649,6 +649,7 @@ static void cyl_build_lists(CylBuild *b, const CylHome *home, uint64_t table, ui
 
     const struct { const char *key; uint64_t value; } kept[] = {
         { "cylNone", b->none }, { "cylTable", table }, { "cylLoop", loop }, { "cylStart", start }, { "cylStop", stop },
+        { "cylBind", *bind },
     };
     for (size_t i = 0; i < sizeof(kept) / sizeof(kept[0]) && !b->failed; i++)
         if (!cyl_set(layer, kept[i].key, kept[i].value)) b->failed = true;
@@ -740,6 +741,23 @@ static bool cyl_install(const CylHome *home, NSDictionary *table, double width, 
         if (r_is_objc_ptr(name)) r_release(name);
     }
     if (!ok) cyl_remove(home);
+    return ok;
+}
+
+bool cylinder_refresh_in_session(void)
+{
+    CylHome home;
+    if (!cyl_find_home(&home)) return false;
+    uint64_t state = cyl_get(home.layer, CYL_STATE);
+    if (!r_is_objc_ptr(state)) return true; // Cylinder is not active.
+    uint64_t bind = cyl_get(home.layer, "cylBind");
+    if (!r_is_objc_ptr(bind)) return false;
+    bool ok = cyl_invoke(bind);
+    for (int i = 0; ok && i < 8; i++) {
+        uint64_t todo = cyl_get(home.layer, "cylTodo");
+        if (!r_is_objc_ptr(todo) || cyl_send(todo, "count", 0, 0) == 0) break;
+        ok = cyl_invoke(bind);
+    }
     return ok;
 }
 

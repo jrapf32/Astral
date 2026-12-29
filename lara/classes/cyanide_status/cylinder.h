@@ -20,6 +20,8 @@ NSString *cylinder_effect_summary(NSString *setting);
 // Both need an open SpringBoard session.
 bool cylinder_apply_in_session(NSString *setting);
 bool cylinder_stop_in_session(void);
+// Rebind already-baked animations to layers added after install (Gravity snapshots).
+bool cylinder_refresh_in_session(void);
 void cylinder_forget_remote_state(void);
 
 #endif /* cylinder_h */

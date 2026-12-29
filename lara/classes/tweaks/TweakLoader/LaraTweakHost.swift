@@ -264,10 +264,6 @@ final class LaraTweakHost: TweakHost {
         let layoutWillStopGravity = steps.contains {
             $0.key == .columns || $0.key == .scale || $0.key == .radius
         }
-        if gravity != nextGravity || (newSession && nextGravity != nil) ||
-            (layoutWillStopGravity && nextGravity != nil) {
-            steps.append(Step(key: nil, apply: .gravity(nextGravity), undo: .gravity(gravity)))
-        }
 
         let nextPlugins = Plugins(snapshot)
         // Relayout or a theme refresh can replace live icon views. Reinstall
@@ -279,8 +275,19 @@ final class LaraTweakHost: TweakHost {
         if pendingCleanup.contains(.bounce) || plugins.lift != nextPlugins.lift || (refreshIcons && nextPlugins.lift != nil) {
             steps.append(Step(key: nil, apply: .iconBounce(nextPlugins.lift), undo: .iconBounce(plugins.lift)))
         }
-        if pendingCleanup.contains(.rotation) || plugins.cylinder != nextPlugins.cylinder || (refreshIcons && nextPlugins.cylinder != nil) {
+        let cylinderWillApply = pendingCleanup.contains(.rotation) ||
+            plugins.cylinder != nextPlugins.cylinder || (refreshIcons && nextPlugins.cylinder != nil)
+        if cylinderWillApply {
             steps.append(Step(key: nil, apply: .cylinder(nextPlugins.cylinder), undo: .cylinder(plugins.cylinder)))
+        }
+        // Cylinder must run before Gravity so its icon-list layout is stable
+        // before Gravity captures page snapshots. Re-run Gravity whenever
+        // Cylinder is installed, and LaraSpringBoard rebinds Cylinder's
+        // existing table to the new snapshots after Gravity finishes.
+        if gravity != nextGravity || (newSession && nextGravity != nil) ||
+            (layoutWillStopGravity && nextGravity != nil) ||
+            (cylinderWillApply && nextGravity != nil) {
+            steps.append(Step(key: nil, apply: .gravity(nextGravity), undo: .gravity(gravity)))
         }
 
         guard steps.isEmpty || target != nil else { throw Self.offline }

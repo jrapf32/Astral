@@ -596,6 +596,19 @@ static void gl_set_array_views_alpha(uint64_t views, double alpha)
     }
 }
 
+static void gl_restore_hidden_icons(uint64_t icons)
+{
+    uint64_t count = gl_array_count(icons);
+    if (count > 256) count = 256;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t icon = gl_array_object(icons, i);
+        if (!r_is_objc_ptr(icon)) continue;
+        gl_set_double(icon, "setAlpha:", 1.0);
+        gl_set_bool(icon, "setHidden:", false);
+        gl_reset_transform(icon);
+    }
+}
+
 static int gl_unhide_icon_array(uint64_t icons)
 {
     uint64_t count = gl_array_count(icons);
@@ -1596,30 +1609,22 @@ static bool gl_build_group_in_place(uint64_t groups,
         ch_logf("[GRAVITY] live: invalid page bounds\n");
         return false;
     }
-    uint64_t host = gl_safe_msg(listView, "superview", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(host) || host == listView) {
-        ch_logf("[GRAVITY] live: page superview unavailable\n");
+
+    // Host snapshots directly inside the SBIconListView layer. Cylinder
+    // animates the page layers and per-icon sublayers, so this keeps Gravity
+    // items inside the same page hierarchy and lets Cylinder animate them
+    // together with the real icons. Hide only the real icon views instead of
+    // hiding the whole list view, otherwise the snapshots would disappear with
+    // it and Cylinder would only animate invisible views.
+    uint64_t host = listView;
+    uint64_t snapshots = gl_new_remote("NSMutableArray");
+    uint64_t hiddenIcons = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(hiddenIcons)) {
+        if (snapshots) gl_release(snapshots);
+        if (hiddenIcons) gl_release(hiddenIcons);
         return false;
     }
-    GL_CGRect pageFrame = {0};
-    if (!gl_get_rect(listView, "frame", &pageFrame) || !gl_rect_valid(pageFrame)) {
-        if (!gl_convert_rect_to_view(listView, pageBounds, host, &pageFrame) ||
-            !gl_rect_valid(pageFrame)) {
-            ch_logf("[GRAVITY] live: page frame unavailable\n");
-            return false;
-        }
-    }
 
-    // Animate snapshots hosted directly in the scroll container. Real icons
-    // stay hidden in their SBIconListView (so SpringBoard never relayouts the
-    // physics items and taps are forwarded to the real icon below). Hosting
-    // snapshots directly in the scroll view also keeps empty-space page swipes
-    // working because the snapshots are not wrapped in a full-page blocker.
-    uint64_t snapshots = gl_new_remote("NSMutableArray");
-    if (!r_is_objc_ptr(snapshots)) return false;
-
-    // Another overlay (Cylinder) may have hidden the list view; unhide it
-    // while snapshotting so the captured icons are not transparent.
     gl_set_double(listView, "setAlpha:", 1.0);
 
     int added = 0;
@@ -1638,13 +1643,7 @@ static bool gl_build_group_in_place(uint64_t groups,
             !gl_rect_overlaps_bounds(frame, pageBounds)) {
             continue;
         }
-        GL_CGRect hostFrame = {
-            pageFrame.x + frame.x - pageBounds.x,
-            pageFrame.y + frame.y - pageBounds.y,
-            frame.w,
-            frame.h
-        };
-        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, hostFrame, true, false);
+        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, frame, true, false);
         if (!r_is_objc_ptr(snapshot)) continue;
         gl_set_bool(snapshot, "setUserInteractionEnabled:", true);
         if (tapSel && r_responds_main(icon, "performTap")) {
@@ -1660,18 +1659,24 @@ static bool gl_build_group_in_place(uint64_t groups,
         }
         r_msg2_main(host, "addSubview:", snapshot, 0, 0, 0);
         gl_array_add(snapshots, snapshot);
+        // Fully hide the source icons so Cylinder opacity animations on the
+        // real icon layers cannot make duplicates visible during a swipe.
+        gl_set_double(icon, "setAlpha:", 0.0);
+        gl_set_bool(icon, "setHidden:", true);
+        gl_array_add(hiddenIcons, icon);
         added++;
     }
     if (added <= 0) {
         ch_logf("[GRAVITY] live: no snapshots created in page\n");
+        gl_restore_hidden_icons(hiddenIcons);
         gl_release(snapshots);
+        gl_release(hiddenIcons);
         return false;
     }
-    gl_set_double(listView, "setAlpha:", 0.0);
 
     uint64_t animator = gl_animator_for_reference_view(host);
     if (!r_is_objc_ptr(animator)) {
-        gl_set_double(listView, "setAlpha:", 1.0);
+        gl_restore_hidden_icons(hiddenIcons);
         gl_layout_list_view(listView);
         uint64_t n = gl_array_count(snapshots);
         for (uint64_t i = 0; i < n; i++) {
@@ -1679,6 +1684,7 @@ static bool gl_build_group_in_place(uint64_t groups,
             if (r_is_objc_ptr(snap)) r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
         }
         gl_release(snapshots);
+        gl_release(hiddenIcons);
         return false;
     }
 
@@ -1688,10 +1694,10 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", false);
         if (r_responds_main(collision, "setCollisionMode:"))
             r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
-        double left = pageFrame.x;
-        double top = pageFrame.y;
-        double right = pageFrame.x + pageFrame.w;
-        double bottom = pageFrame.y + pageFrame.h;
+        double left = 0.0;
+        double top = 0.0;
+        double right = pageBounds.w;
+        double bottom = pageBounds.h;
         gl_collision_add_edge(collision, "lara.gravity.top",
                               (GL_CGPoint){left, top}, (GL_CGPoint){right, top});
         gl_collision_add_edge(collision, "lara.gravity.bottom",
@@ -1747,11 +1753,12 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_dict_set(group, "icons", snapshots);
         gl_dict_set(group, "snapshots", snapshots);
         gl_dict_set(group, "copySnapshots", snapshots);
+        gl_dict_set(group, "hiddenIcons", hiddenIcons);
         gl_dict_set(group, "listView", listView);
         gl_array_add(groups, group);
         gl_release(group);
     } else {
-        gl_set_double(listView, "setAlpha:", 1.0);
+        gl_restore_hidden_icons(hiddenIcons);
         gl_layout_list_view(listView);
         uint64_t n = gl_array_count(snapshots);
         for (uint64_t i = 0; i < n; i++) {
@@ -1760,6 +1767,7 @@ static bool gl_build_group_in_place(uint64_t groups,
         }
         gl_release(animator);
         gl_release(snapshots);
+        gl_release(hiddenIcons);
         if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
@@ -1768,6 +1776,7 @@ static bool gl_build_group_in_place(uint64_t groups,
            isDock ? "dock" : "home screen", added, pageBounds.w, pageBounds.h);
     gl_release(animator);
     gl_release(snapshots);
+    gl_release(hiddenIcons);
     if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }
@@ -1821,6 +1830,7 @@ static bool gl_gravity_stop_inner(void)
         uint64_t overlay   = gl_dict_get(group, "overlay");
         uint64_t pauseAssertions = gl_dict_get(group, "pauseAssertions");
         uint64_t copySnapshots = gl_dict_get(group, "copySnapshots");
+        uint64_t hiddenIcons = gl_dict_get(group, "hiddenIcons");
 
         if (r_is_objc_ptr(animator)) {
             r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
@@ -1861,6 +1871,7 @@ static bool gl_gravity_stop_inner(void)
 
         gl_restore_live_items(liveItems, liveParents, liveFrames);
         restoredIcons += gl_unhide_icon_array(originalIcons);
+        gl_restore_hidden_icons(hiddenIcons);
         gl_set_array_views_alpha(sources, 1.0);
         if (r_is_objc_ptr(listView)) {
             gl_set_double(listView, "setAlpha:", 1.0);
