@@ -90,6 +90,7 @@ enum Area: String, CaseIterable, Identifiable {
         WindowGroup {
             StudioRoot()
                 .environmentObject(studio)
+                .environment(\.pocketPosterAvailable, false)
                 .tint(studio.config.accent.color)
                 .preferredColorScheme(studio.config.mode == .system ? nil : studio.config.mode == .light ? .light : .dark)
         }
@@ -274,7 +275,8 @@ struct Pins: View {
 // Compatibility stubs (also in Compatibility.swift) so they are always in the main module
 public func doubleSystemVersion() -> Double {
     let ver = ProcessInfo.processInfo.operatingSystemVersion
-    return Double(ver.majorVersion) + Double(ver.minorVersion) / 100.0
+    // Legacy UI thresholds use decimal literals such as 18.1.
+    return Double("\(ver.majorVersion).\(ver.minorVersion)") ?? Double(ver.majorVersion)
 }
 
 public struct HeaderLabel: View {
@@ -290,10 +292,33 @@ public struct HeaderLabel: View {
     }
 }
 
-public class Alertinator {
+public final class Alertinator: Sendable {
     public static let shared = Alertinator()
-    public func alert(title: String, body: String, showCancel: Bool = true) {}
-    public func alert(title: String, body: String, showCancel: Bool = true, actionLabel: String = "OK", action: @escaping () -> Void) {}
+
+    public func alert(title: String, body: String, showCancel: Bool = true) {
+        present(title: title, body: body, showCancel: showCancel, actionLabel: "OK", action: nil)
+    }
+
+    public func alert(title: String, body: String, showCancel: Bool = true,
+                      actionLabel: String = "OK", action: @escaping @MainActor () -> Void) {
+        present(title: title, body: body, showCancel: showCancel, actionLabel: actionLabel, action: action)
+    }
+
+    private func present(title: String, body: String, showCancel: Bool,
+                         actionLabel: String, action: (@MainActor () -> Void)?) {
+        DispatchQueue.main.async {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard var presenter = scenes.filter({ $0.activationState == .foregroundActive })
+                .flatMap({ $0.windows }).first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            while let next = presenter.presentedViewController { presenter = next }
+            let dialog = UIAlertController(title: title, message: body, preferredStyle: .alert)
+            if showCancel && action != nil {
+                dialog.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            }
+            dialog.addAction(UIAlertAction(title: actionLabel, style: .default) { _ in action?() })
+            presenter.present(dialog, animated: true)
+        }
+    }
 }
 
 public class laramgr: ObservableObject {
@@ -377,10 +402,19 @@ public class VarCleanBridge {
 public enum logsdisplaymode: String {
     case toolbar, sheet
 }
-public class Haptic {
+public final class Haptic: Sendable {
     public static let shared = Haptic()
-    public enum Style { case favorites, presets }
-    public func feedback(_ style: Style) {}
+    public enum Style: Sendable { case favorites, presets }
+    public func feedback(_ style: Style) {
+        DispatchQueue.main.async {
+            let config = UserDefaults.standard.data(forKey: "studio.settings")
+                .flatMap { try? Preferences.decode($0) } ?? Preferences()
+            guard config.feedback, (style == .favorites ? config.favoriteFeedback : config.presetFeedback) else { return }
+            let intensity: UIImpactFeedbackGenerator.FeedbackStyle =
+                config.strength == "heavy" ? .heavy : config.strength == "medium" ? .medium : .light
+            UIImpactFeedbackGenerator(style: intensity).impactOccurred()
+        }
+    }
 }
 
 

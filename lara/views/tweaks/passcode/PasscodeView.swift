@@ -69,7 +69,7 @@ final class PasscodeThemeManager: ObservableObject {
         )
         
         if !overwrite.ok {
-            throw NSError(domain: "PasscodeTheme", code: 1, userInfo: [ NSLocalizedDescriptionKey: overwrite.message ]
+            throw NSError(domain: "PasscodeTheme", code: 1, userInfo: [ NSLocalizedDescriptionKey: overwrite.message ?? "Could not apply the passcode theme." ]
             )
         }
     }
@@ -111,7 +111,7 @@ final class PasscodeThemeManager: ObservableObject {
         backupIfNeeded(targetPath: targetPath)
         let overwrite = laramgr.shared.lara_overwritefile(target: targetPath, data: data)
 
-        if !overwrite.ok { throw NSError(domain: "PasscodeTheme", code: 2, userInfo: [NSLocalizedDescriptionKey: overwrite.message]) }
+        if !overwrite.ok { throw NSError(domain: "PasscodeTheme", code: 2, userInfo: [NSLocalizedDescriptionKey: overwrite.message ?? "Could not restore the passcode theme."]) }
     }
 
     private func backupURLFor(targetPath: String) -> URL {

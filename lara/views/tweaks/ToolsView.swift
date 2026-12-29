@@ -13,7 +13,19 @@ struct procentry: Identifiable, Hashable {
     let name: String
 }
 
+private struct PocketPosterAvailability: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var pocketPosterAvailable: Bool {
+        get { self[PocketPosterAvailability.self] }
+        set { self[PocketPosterAvailability.self] = newValue }
+    }
+}
+
 struct ToolsView: View {
+    @Environment(\.pocketPosterAvailable) private var pocketPosterAvailable
     @ObservedObject private var mgr = laramgr.shared
     @State private var isaslr: Bool = aslrstate
     @State var showtoken: Bool = false
@@ -172,11 +184,11 @@ struct ToolsView: View {
                 } label: {
                     Text("Pocket Poster Helper")
                 }
-                .disabled(!mgr.sbxready)
+                .disabled(!pocketPosterAvailable || !mgr.sbxready)
             } header: {
                 Text("Pocket Poster")
             } footer: {
-                Text("Get the needed hashes for Pocket Poster without the need of a PC.")
+                Text(pocketPosterAvailable ? "Get the needed hashes for Pocket Poster without the need of a PC." : "Pocket Poster is unavailable in this build.")
             }
             
             Section {
