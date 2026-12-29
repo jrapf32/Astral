@@ -381,6 +381,9 @@ public var sbProc: SBProcStub? = SBProcStub()
 
     public func rcinitDaemon() {}
     public func rcinit() {}
+    public func rcinit(process: String, migbypass: Bool, completion: @escaping (Bool) -> Void) {
+        completion(false)
+    }
     public func rccall(_ sel: String, _ args: [Any] = []) -> Any? { nil }
     public func vfsread(_ path: String) -> Data? { nil }
     public func getplistvalue(path: String, key: String) -> (ok: Bool, value: Any?) { (false, nil) }
@@ -525,3 +528,12 @@ public func isdebugged() -> Bool { false }
 public func findcachedataoff(_ key: String) -> Int { 0 }
 public let mgCurrentPath = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
 public func verifyPlist(_ plist: Any, targetPath: String) throws -> Data { Data() }
+
+
+public class GlobalLogger {
+    public static let shared = GlobalLogger()
+    public func log(_ msg: String) {}
+}
+public let globallogger = GlobalLogger.shared
+
+public func enable_jit(_ proc: Any?, _ bundleID: UnsafePointer<CChar>) -> Int32 { -1 }
