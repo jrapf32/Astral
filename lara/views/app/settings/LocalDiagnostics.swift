@@ -47,7 +47,7 @@ struct DiagnosticsSummary: View {
                     Text("No diagnostic report available yet.")
                 }
             } footer: {
-                Text("Shows the latest report delivered by iOS. Reports can be delayed. Lara saves only these counts and the report date locally.")
+                Text("Shows the latest report delivered by iOS. Reports can be delayed. Astral saves only these counts and the report date locally.")
             }
         }
         .navigationTitle("Local Diagnostics")

@@ -1271,7 +1271,7 @@ struct santanderlargefilesview: View {
         let minlabel = ByteCountFormatter.string(fromByteCount: model.scanMinSize, countStyle: .file)
 
         var lines: [String] = []
-        lines.append("LARA Storage Report v1")
+        lines.append("Astral Storage Report v1")
         lines.append("Generated: \(iso.string(from: Date()))")
         lines.append("Device: \(device)")
         lines.append("OS: \(osversion.isEmpty ? runtimeos : osversion) (\(osbuild.isEmpty ? "build unknown" : osbuild))")
@@ -1367,7 +1367,7 @@ struct santanderlargefilesview: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let filename = "lara-storage-report-\(formatter.string(from: Date())).txt"
+        let filename = "astral-storage-report-\(formatter.string(from: Date())).txt"
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(filename)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)

@@ -38,7 +38,7 @@ struct AppearanceWorkbench: View {
                     message = ""
                 }
             } footer: {
-                Text("This is a layout mockup. Changes stay in Lara and do not change your Home Screen.")
+                Text("This is a layout mockup. Changes stay in Astral and do not change your Home Screen.")
             }
             Section("Saved previews") {
                 TextField("Preset name", text: $name)

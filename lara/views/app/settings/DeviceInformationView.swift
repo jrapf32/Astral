@@ -42,7 +42,7 @@ struct DeviceInformationView: View {
             } header: {
                 Text("Storage")
             } footer: {
-                Text("Shows the storage volume available to Lara. Pull down to refresh.")
+                Text("Shows the storage volume available to Astral. Pull down to refresh.")
             }
         }
         .navigationTitle("Device Information")

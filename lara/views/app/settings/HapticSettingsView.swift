@@ -12,7 +12,7 @@ struct HapticSettingsView: View {
             Section {
                 Toggle("Haptic Feedback", isOn: $enabled)
             } footer: {
-                Text("Controls feedback from Lara. Your iOS system settings stay unchanged.")
+                Text("Controls feedback from Astral. Your iOS system settings stay unchanged.")
             }
 
             Section("Strength") {

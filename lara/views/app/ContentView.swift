@@ -29,7 +29,7 @@ struct ContentView: View {
                     InlineLogSection(logger: globallogger)
                 }
             }
-            .navigationTitle("lara")
+            .navigationTitle("Astral")
             .toolbar {
                 if selectedlogsdisplaymode == .toolbar {
                     Button(action: {
@@ -262,7 +262,7 @@ struct ContentView: View {
                         Text("iOS 16 tip: Open Control Center after tapping Initialize RemoteCall. This significantly improves the success rate and speed.")
                             .fontWeight(.semibold)
                             .foregroundColor(.orange)
-                        Text("If initialization fails after about 2 minutes, respring, relaunch Lara, and try again.")
+                        Text("If initialization fails after about 2 minutes, respring, relaunch Astral, and try again.")
                             .fontWeight(.semibold)
                             .foregroundColor(.red)
                     }

@@ -15,15 +15,15 @@ struct LaraStorageView: View {
                 if scanning { ProgressView("Counting app files…") }
                 Button("Refresh") { revision += 1 }.disabled(scanning)
             } header: {
-                Text("Lara app data")
+                Text("Astral app data")
             } footer: {
                 Text("Estimates use allocated file sizes. A + means some files could not be read. The app bundle and iPadOS or iOS System Data are excluded.")
             }
             Section("Session log") {
-                Text("Lara starts a new log at launch and restarts the file when the next entry would exceed 4 MiB. Use the trash button in Logs to clear it sooner.")
+                Text("Astral starts a new log at launch and restarts the file when the next entry would exceed 4 MiB. Use the trash button in Logs to clear it sooner.")
             }
         }
-        .navigationTitle("Lara Storage")
+        .navigationTitle("Astral Storage")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: revision) {
             scanning = true

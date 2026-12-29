@@ -36,7 +36,7 @@ enum AppearancePage: String, CaseIterable, Identifiable {
                 ("Saved previews", "layout presets profiles save reset")
             ]
         case .loader:
-            return [("Library", "laraloader home screen themes search filters"),
+            return [("Library", "astral astralloader laraloader home screen themes search filters"),
                     ("Unsaved changes only", "drafts filter library"),
                     ("SnowBoard", "themes icons")]
         case .glass:

@@ -142,7 +142,7 @@ final class SimpleFTPServer: ObservableObject {
         connections.append(connection)
         connection.start(queue: queue)
         
-        send(connection, "220 Lara FTP Server ready\r\n")
+        send(connection, "220 Astral FTP Server ready\r\n")
         
         receive(connection)
     }

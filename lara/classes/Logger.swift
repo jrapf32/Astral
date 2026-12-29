@@ -301,7 +301,7 @@ class Logger: ObservableObject {
     private func setuplogfile() {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let header = "lara started: \(formatter.string(from: Date()))"
+        let header = "Astral started: \(formatter.string(from: Date()))"
         logs = [header]
         lastwasdivider = true
         diskLog.reset()

@@ -62,16 +62,16 @@ struct LaraLoaderCapabilities: View {
             if mgr.sceneTransitioning || mgr.rcrunning {
                 ProgressView("Reconnecting…")
             } else if broken {
-                Text("Open Lara’s first tab (wrench icon), tap Respring, then Initialize RemoteCall before applying again.")
+                Text("Open Astral’s first tab (wrench icon), tap Respring, then Initialize RemoteCall before applying again.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if !ready {
-                Text("Initialize SpringBoard RemoteCall on Lara’s first tab (wrench icon), then apply or reapply your configuration.")
+                Text("Initialize SpringBoard RemoteCall on Astral’s first tab (wrench icon), then apply or reapply your configuration.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             if host?.needsRecovery == true {
-                Label("Rollback incomplete. Check the device and Lara’s log.", systemImage: "exclamationmark.triangle")
+                Label("Rollback incomplete. Check the device and Astral’s log.", systemImage: "exclamationmark.triangle")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.red)
             }
