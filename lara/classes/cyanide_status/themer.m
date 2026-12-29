@@ -829,10 +829,12 @@ static bool themer_should_pin_dynamic_overlay(const char *bundle, uint64_t iconV
 
 static bool themer_prefers_view_level_overlay(const char *bundle)
 {
-    // On iOS 27, keep every icon overlay attached consistently to
-    // _iconImageView so bounds and corner masking stay aligned with the icon
-    // image layer.
-    if (themer_host_ios_major() >= 27) return false;
+    // iOS 27's SBIconImageView reorders its internal image layer view above
+    // ordinary subviews (updateImageContainerViewSubviewOrder), burying an
+    // overlay parented to _iconImageView. Hosting the overlay on the
+    // SBIconView itself keeps the themed image above the whole image-view
+    // hierarchy; its frame still matches _iconImageView.
+    if (themer_host_ios_major() >= 27) return true;
     if (bundle &&
         (strcmp(bundle, "com.apple.mobiletimer") == 0 ||
          strcmp(bundle, "com.apple.mobilecal") == 0)) {
@@ -1239,6 +1241,17 @@ static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
     if (!r_last_main_ok() || !r_is_objc_ptr(layer)) return false;
 
     double radius = bounds.w > 1.0 ? bounds.w * 0.225 : 15.0;
+    // Match IconShapes / the icon image view's current mask radius when set.
+    uint64_t iivLayer = r_msg2_main(iiv, "layer", 0, 0, 0, 0);
+    if (r_is_objc_ptr(iivLayer) && r_responds_main(iivLayer, "cornerRadius")) {
+        double currentRadius = 0.0;
+        if (r_msg2_main_struct_ret(iivLayer, "cornerRadius", &currentRadius,
+                                   sizeof(currentRadius),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0) &&
+            currentRadius > 1.0 && currentRadius <= bounds.w) {
+            radius = currentRadius;
+        }
+    }
     if (!r_responds_main(layer, "setCornerRadius:") || !r_last_main_ok()) return false;
     r_msg2_main_raw(layer, "setCornerRadius:",
         &radius, sizeof(radius),
@@ -1248,6 +1261,13 @@ static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
     if (!r_responds_main(layer, "setMasksToBounds:") || !r_last_main_ok()) return false;
     r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
     if (!r_last_main_ok()) return false;
+
+    // Render above sibling image/label layers regardless of subview ordering.
+    if (r_responds_main(layer, "setZPosition:")) {
+        double z = 1000.0;
+        r_msg2_main_raw(layer, "setZPosition:", &z, sizeof(z),
+                        NULL, 0, NULL, 0, NULL, 0);
+    }
 
     static bool logged = false;
     if (!logged) {

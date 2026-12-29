@@ -1618,6 +1618,10 @@ static bool gl_build_group_in_place(uint64_t groups,
     uint64_t snapshots = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(snapshots)) return false;
 
+    // Another overlay (Cylinder) may have hidden the list view; unhide it
+    // while snapshotting so the captured icons are not transparent.
+    gl_set_double(listView, "setAlpha:", 1.0);
+
     int added = 0;
     uint64_t tapSel = r_sel("performTap");
     if (!tapSel) tapSel = r_sel("_handleTap");

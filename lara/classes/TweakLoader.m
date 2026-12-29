@@ -323,22 +323,61 @@ static uint64_t tl_cyl_controller(void)
     return cls ? r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0) : 0;
 }
 
-static uint64_t tl_cyl_state_get(uint64_t ctrl)
+static bool tl_cyl_get_rect(uint64_t obj, const char *selName, CGRect *out)
 {
-    if (!ctrl) return 0;
-    uint64_t key = r_sel("laraCylinderMotionGroupsKey");
+    if (!r_is_objc_ptr(obj) || !selName || !out) return false;
+    memset(out, 0, sizeof(*out));
+    return r_msg2_main_struct_ret(obj, selName, out, sizeof(*out),
+                                  NO_ARG, NO_ARG, NO_ARG, NO_ARG);
+}
+
+static void tl_cyl_dict_set(uint64_t dict, const char *key, uint64_t value)
+{
+    if (!r_is_objc_ptr(dict) || !key || !r_is_objc_ptr(value)) return;
+    uint64_t k = r_nsstr_retained(key);
+    if (!k) return;
+    r_msg2_main(dict, "setObject:forKey:", value, k, 0, 0);
+    r_release(k);
+}
+
+static uint64_t tl_cyl_dict_get(uint64_t dict, const char *key)
+{
+    if (!r_is_objc_ptr(dict) || !key) return 0;
+    uint64_t k = r_nsstr_retained(key);
+    if (!k) return 0;
+    uint64_t v = r_msg2_main(dict, "objectForKey:", k, 0, 0, 0);
+    r_release(k);
+    return v;
+}
+
+static uint64_t tl_cyl_array_count(uint64_t array)
+{
+    if (!r_is_objc_ptr(array)) return 0;
+    return r_msg2_main(array, "count", 0, 0, 0, 0);
+}
+
+static uint64_t tl_cyl_array_object(uint64_t array, uint64_t index)
+{
+    if (!r_is_objc_ptr(array)) return 0;
+    return r_msg2_main(array, "objectAtIndex:", index, 0, 0, 0);
+}
+
+static uint64_t tl_cyl_state_get(uint64_t ctrl, const char *keyName)
+{
+    if (!ctrl || !keyName) return 0;
+    uint64_t key = r_sel(keyName);
     if (!key) return 0;
     return r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
                         ctrl, key, 0, 0, 0, 0, 0, 0);
 }
 
-static void tl_cyl_state_set(uint64_t ctrl, uint64_t groups)
+static void tl_cyl_state_set(uint64_t ctrl, const char *keyName, uint64_t value)
 {
-    if (!ctrl) return;
-    uint64_t key = r_sel("laraCylinderMotionGroupsKey");
+    if (!ctrl || !keyName) return;
+    uint64_t key = r_sel(keyName);
     if (!key) return;
     r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
-                 ctrl, key, groups, groups ? 1 : 0, 0, 0, 0, 0);
+                 ctrl, key, value, value ? 1 : 0, 0, 0, 0, 0);
 }
 
 static uint64_t tl_cyl_number(double v)
@@ -385,10 +424,6 @@ static uint64_t tl_cyl_motion_group_for_x(double x, double rotation)
 {
     double strength = rotation / 90.0;
     if (strength <= 0.0) strength = 1.0;
-    // Horizontal tilt banks the columns vertically (outer columns move in
-    // opposite directions); vertical tilt tightens/opens the horizontal
-    // curvature. SpringBoard's UIMotionEffect engine drives this from the
-    // device accelerometer continuously, even while Lara is suspended.
     double bank = 26.0 * strength * x;
     double sway = 18.0 * strength * x;
     uint64_t horiz = tl_cyl_motion_effect("center.y", 0, -bank, bank);
@@ -436,72 +471,308 @@ static bool configure_cylinder_animation(uint64_t animation, uint64_t path, uint
     return r_last_main_ok();
 }
 
-bool lara_cylinder(bool enabled, double rotation, bool reverse) {
-    if (enabled && !(rotation >= 30 && rotation <= 180)) return false;
+static void tl_cyl_layout_list_view(uint64_t listView)
+{
+    if (!r_is_objc_ptr(listView)) return;
+    if (r_responds_main(listView, "setIconsNeedLayout"))
+        r_msg2_main(listView, "setIconsNeedLayout", 0, 0, 0, 0);
+    if (r_responds_main(listView, "layoutIconsIfNeeded:domino:")) {
+        double duration = 0.2;
+        uint8_t no = 0;
+        r_msg2_main_raw(listView, "layoutIconsIfNeeded:domino:",
+                        &duration, sizeof(duration),
+                        &no, sizeof(no), NULL, 0, NULL, 0);
+    } else if (r_responds_main(listView, "setNeedsLayout")) {
+        r_msg2_main(listView, "setNeedsLayout", 0, 0, 0, 0);
+        if (r_responds_main(listView, "layoutIfNeeded"))
+            r_msg2_main(listView, "layoutIfNeeded", 0, 0, 0, 0);
+    }
+}
+
+static void tl_cyl_set_alpha(uint64_t view, double alpha)
+{
+    if (!r_is_objc_ptr(view) || !r_responds_main(view, "setAlpha:")) return;
+    r_msg2_main_raw(view, "setAlpha:", &alpha, sizeof(alpha),
+                    NULL, 0, NULL, 0, NULL, 0);
+}
+
+static bool tl_cyl_gravity_has_snapshots(uint64_t ctrl)
+{
+    uint64_t state = tl_cyl_state_get(ctrl, "cyanideGravityLiteState");
+    if (!r_is_objc_ptr(state)) return false;
+    uint64_t groups = tl_cyl_dict_get(state, "groups");
+    uint64_t count = tl_cyl_array_count(groups);
+    if (count > 64) count = 64;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = tl_cyl_array_object(groups, i);
+        uint64_t snaps = tl_cyl_dict_get(group, "copySnapshots");
+        if (tl_cyl_array_count(snaps) > 0) return true;
+    }
+    return false;
+}
+
+static void tl_cyl_collect_gravity_targets(uint64_t ctrl,
+                                           NSMutableArray<NSNumber *> *views,
+                                           NSMutableArray<NSNumber *> *xs)
+{
+    uint64_t state = tl_cyl_state_get(ctrl, "cyanideGravityLiteState");
+    if (!r_is_objc_ptr(state)) return;
+    uint64_t groups = tl_cyl_dict_get(state, "groups");
+    uint64_t count = tl_cyl_array_count(groups);
+    if (count > 64) count = 64;
+    for (uint64_t gi = 0; gi < count; gi++) {
+        uint64_t group = tl_cyl_array_object(groups, gi);
+        uint64_t listView = tl_cyl_dict_get(group, "listView");
+        uint64_t snaps = tl_cyl_dict_get(group, "copySnapshots");
+        uint64_t n = tl_cyl_array_count(snaps);
+        if (n == 0 || n > 256) continue;
+        CGRect pf = CGRectZero;
+        if (!tl_cyl_get_rect(listView, "frame", &pf) || pf.size.width <= 1.0 ||
+            pf.size.height <= 1.0) continue;
+        double mid = pf.origin.x + pf.size.width * 0.5;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t view = tl_cyl_array_object(snaps, i);
+            if (!r_is_objc_ptr(view)) continue;
+            CGRect f = CGRectZero;
+            if (!tl_cyl_get_rect(view, "frame", &f) || f.size.width <= 1.0) continue;
+            double x = ((f.origin.x + f.size.width * 0.5) - mid) * 2.0 / pf.size.width;
+            [views addObject:@(view)];
+            [xs addObject:@(x)];
+        }
+    }
+}
+
+static void tl_cyl_collect_own_targets(uint64_t ctrl,
+                                       NSMutableArray<NSNumber *> *views,
+                                       NSMutableArray<NSNumber *> *xs)
+{
+    uint64_t state = tl_cyl_state_get(ctrl, "laraCylinderSnapshotsKey");
+    if (!r_is_objc_ptr(state)) return;
+    uint64_t count = tl_cyl_array_count(state);
+    if (count > 64) count = 64;
+    for (uint64_t gi = 0; gi < count; gi++) {
+        uint64_t group = tl_cyl_array_object(state, gi);
+        uint64_t listView = tl_cyl_dict_get(group, "listView");
+        uint64_t snaps = tl_cyl_dict_get(group, "snapshots");
+        uint64_t n = tl_cyl_array_count(snaps);
+        if (n == 0 || n > 256) continue;
+        CGRect pf = CGRectZero;
+        if (!tl_cyl_get_rect(listView, "frame", &pf) || pf.size.width <= 1.0 ||
+            pf.size.height <= 1.0) continue;
+        double mid = pf.origin.x + pf.size.width * 0.5;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t view = tl_cyl_array_object(snaps, i);
+            if (!r_is_objc_ptr(view)) continue;
+            CGRect f = CGRectZero;
+            if (!tl_cyl_get_rect(view, "frame", &f) || f.size.width <= 1.0) continue;
+            double x = ((f.origin.x + f.size.width * 0.5) - mid) * 2.0 / pf.size.width;
+            [views addObject:@(view)];
+            [xs addObject:@(x)];
+        }
+    }
+}
+
+static void tl_cyl_collect_targets(uint64_t ctrl,
+                                   NSMutableArray<NSNumber *> *views,
+                                   NSMutableArray<NSNumber *> *xs)
+{
+    tl_cyl_collect_gravity_targets(ctrl, views, xs);
+    if (views.count == 0) tl_cyl_collect_own_targets(ctrl, views, xs);
+}
+
+static void tl_cyl_drop_own_snapshots(uint64_t ctrl, bool restoreListViews)
+{
+    uint64_t state = tl_cyl_state_get(ctrl, "laraCylinderSnapshotsKey");
+    if (!r_is_objc_ptr(state)) return;
+    uint64_t gc = tl_cyl_array_count(state);
+    if (gc > 64) gc = 64;
+    for (uint64_t gi = 0; gi < gc; gi++) {
+        uint64_t group = tl_cyl_array_object(state, gi);
+        uint64_t listView = tl_cyl_dict_get(group, "listView");
+        uint64_t snaps = tl_cyl_dict_get(group, "snapshots");
+        uint64_t n = tl_cyl_array_count(snaps);
+        if (n > 256) n = 256;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t snap = tl_cyl_array_object(snaps, i);
+            if (r_is_objc_ptr(snap))
+                r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
+        }
+        if (restoreListViews && r_is_objc_ptr(listView)) {
+            tl_cyl_set_alpha(listView, 1.0);
+            tl_cyl_layout_list_view(listView);
+        }
+    }
+    tl_cyl_state_set(ctrl, "laraCylinderSnapshotsKey", 0);
+}
+
+static bool tl_cyl_create_own_snapshots(uint64_t ctrl)
+{
+    uint64_t pages[66] = {0};
+    int pageCount = ch_home_page_list_views(pages, 64);
+    if (pageCount <= 0) return false;
+    uint64_t groupsCls = r_class("NSMutableArray");
+    uint64_t state = groupsCls ? r_msg2_main(groupsCls, "new", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(state)) return false;
+
+    uint64_t tapSel = r_sel("performTap");
+    if (!tapSel) tapSel = r_sel("_handleTap");
+    int totalAdded = 0;
+    for (int pi = 0; pi < pageCount; pi++) {
+        uint64_t listView = pages[pi];
+        if (!r_is_objc_ptr(listView)) continue;
+        uint64_t iconViews[257] = {0};
+        int iconCount = ch_list_view_icon_views(listView, iconViews, 256, true);
+        if (iconCount <= 0) continue;
+        CGRect pageBounds = CGRectZero;
+        if (!tl_cyl_get_rect(listView, "bounds", &pageBounds) ||
+            pageBounds.size.width <= 1.0 || pageBounds.size.height <= 1.0) continue;
+        uint64_t host = r_msg2_main(listView, "superview", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(host) || host == listView) continue;
+        CGRect pageFrame = CGRectZero;
+        if (!tl_cyl_get_rect(listView, "frame", &pageFrame) ||
+            pageFrame.size.width <= 1.0 || pageFrame.size.height <= 1.0) continue;
+
+        uint64_t arrayCls = r_class("NSMutableArray");
+        uint64_t snaps = arrayCls ? r_msg2_main(arrayCls, "new", 0, 0, 0, 0) : 0;
+        if (!r_is_objc_ptr(snaps)) continue;
+        int added = 0;
+        for (int i = 0; i < iconCount; i++) {
+            uint64_t icon = iconViews[i];
+            if (!r_is_objc_ptr(icon)) continue;
+            if (r_responds_main(icon, "isHidden") &&
+                (r_msg2_main(icon, "isHidden", 0, 0, 0, 0) & 0xff) != 0) continue;
+            uint64_t parent = r_msg2_main(icon, "superview", 0, 0, 0, 0);
+            if (!r_is_objc_ptr(parent) || parent != listView) continue;
+            CGRect frame = CGRectZero;
+            CGRect bounds = CGRectZero;
+            if (!tl_cyl_get_rect(icon, "frame", &frame) ||
+                !tl_cyl_get_rect(icon, "bounds", &bounds) ||
+                frame.size.width <= 1.0 || frame.size.height <= 1.0) continue;
+            if (frame.origin.x + frame.size.width <= pageBounds.origin.x + 1.0 ||
+                frame.origin.y + frame.size.height <= pageBounds.origin.y + 1.0 ||
+                frame.origin.x >= pageBounds.origin.x + pageBounds.size.width - 1.0 ||
+                frame.origin.y >= pageBounds.origin.y + pageBounds.size.height - 1.0) continue;
+            CGRect hostFrame = CGRectMake(pageFrame.origin.x + frame.origin.x - pageBounds.origin.x,
+                                          pageFrame.origin.y + frame.origin.y - pageBounds.origin.y,
+                                          frame.size.width, frame.size.height);
+            uint64_t snap = r_msg2_main(icon, "snapshotViewAfterScreenUpdates:", 1, 0, 0, 0);
+            if (!r_is_objc_ptr(snap))
+                snap = r_msg2_main(icon, "snapshotViewAfterScreenUpdates:", 0, 0, 0, 0);
+            if (!r_is_objc_ptr(snap)) continue;
+            r_msg2_main_raw(snap, "setFrame:", &hostFrame, sizeof(hostFrame),
+                            NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds_main(snap, "setUserInteractionEnabled:"))
+                r_msg2_main(snap, "setUserInteractionEnabled:", 1, 0, 0, 0);
+            if (tapSel && r_responds_main(icon, "performTap")) {
+                uint64_t grCls = r_class("UITapGestureRecognizer");
+                uint64_t gr = grCls ? r_msg2_main(grCls, "alloc", 0, 0, 0, 0) : 0;
+                if (gr) {
+                    gr = r_msg2_main(gr, "initWithTarget:action:", icon, tapSel, 0, 0);
+                    if (r_is_objc_ptr(gr)) {
+                        r_msg2_main(snap, "addGestureRecognizer:", gr, 0, 0, 0);
+                        r_release(gr);
+                    }
+                }
+            }
+            r_msg2_main(host, "addSubview:", snap, 0, 0, 0);
+            r_msg2_main(snaps, "addObject:", snap, 0, 0, 0);
+            added++;
+        }
+        if (added > 0) {
+            uint64_t dictCls = r_class("NSMutableDictionary");
+            uint64_t group = dictCls ? r_msg2_main(dictCls, "new", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(group)) {
+                tl_cyl_dict_set(group, "listView", listView);
+                tl_cyl_dict_set(group, "snapshots", snaps);
+                r_msg2_main(state, "addObject:", group, 0, 0, 0);
+                r_release(group);
+                tl_cyl_set_alpha(listView, 0.0);
+                totalAdded += added;
+            } else {
+                tl_cyl_set_alpha(listView, 1.0);
+            }
+        } else {
+            tl_cyl_set_alpha(listView, 1.0);
+        }
+        r_release(snaps);
+    }
+    if (totalAdded > 0) {
+        tl_cyl_state_set(ctrl, "laraCylinderSnapshotsKey", state);
+    }
+    r_release(state);
+    return totalAdded > 0;
+}
+
+static bool tl_cyl_apply_to_targets(uint64_t ctrl,
+                                    NSMutableArray<NSNumber *> *views,
+                                    NSMutableArray<NSNumber *> *xs,
+                                    double rotation, bool reverse)
+{
+    if (!ctrl || views.count == 0 || xs.count != views.count) return false;
     uint64_t key = r_cfstr("laraCylinder");
-    uint64_t path = enabled ? r_cfstr("transform") : 0;
-    CATransform3D identity = {0};
-    identity.m11 = 1.0; identity.m22 = 1.0; identity.m33 = 1.0; identity.m44 = 1.0;
+    uint64_t path = r_cfstr("transform");
+    if (!key || !path) {
+        if (key) r_release(key);
+        if (path) r_release(path);
+        return false;
+    }
+    uint64_t oldGroups = tl_cyl_state_get(ctrl, "laraCylinderMotionGroupsKey");
+    uint64_t oldCount = tl_cyl_array_count(oldGroups);
+    if (oldCount > 32) oldCount = 32;
+    for (NSUInteger i = 0; i < views.count; i++) {
+        uint64_t view = views[i].unsignedLongLongValue;
+        if (!r_is_objc_ptr(view)) continue;
+        for (uint64_t gi = 0; gi < oldCount; gi++) {
+            uint64_t group = tl_cyl_array_object(oldGroups, gi);
+            if (group && r_responds_main(view, "removeMotionEffect:"))
+                r_msg2_main(view, "removeMotionEffect:", group, 0, 0, 0);
+        }
+    }
 
-    uint64_t ctrl = tl_cyl_controller();
-    uint64_t oldGroups = tl_cyl_state_get(ctrl);
-    uint64_t newGroups = enabled ? r_msg2_main(r_class("NSMutableArray"), "new", 0, 0, 0, 0) : 0;
-
-    // Cache one persistent animation, add-animation invocation and motion
-    // effect group per icon column instead of rebuilding them per icon.
+    uint64_t groupCls = r_class("NSMutableArray");
+    uint64_t newGroups = groupCls ? r_msg2_main(groupCls, "new", 0, 0, 0, 0) : 0;
     NSMutableDictionary<NSNumber *, NSNumber *> *animations = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *invAdd = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *motionGroups = [NSMutableDictionary dictionary];
-    __block bool ok = key && (!enabled || path) && (!enabled || newGroups);
-    __block uint64_t invRemove = 0;
+    bool ok = newGroups;
+    CATransform3D identity = {0};
+    identity.m11 = 1.0; identity.m22 = 1.0; identity.m33 = 1.0; identity.m44 = 1.0;
+    (void)identity;
 
-    ok = ok && visitIcons(false, enabled, ^bool(uint64_t view, uint64_t layer, unsigned index, double x) {
-        (void)index;
-        if (oldGroups) {
-            uint64_t oldCount = r_msg2_main(oldGroups, "count", 0, 0, 0, 0);
-            if (oldCount > 32) oldCount = 32;
-            for (uint64_t gi = 0; gi < oldCount; ++gi) {
-                uint64_t group = r_msg2_main(oldGroups, "objectAtIndex:", gi, 0, 0, 0);
-                if (group && r_responds_main(view, "removeMotionEffect:"))
-                    r_msg2_main(view, "removeMotionEffect:", group, 0, 0, 0);
-            }
-        }
+    for (NSUInteger i = 0; ok && i < views.count; i++) {
+        uint64_t view = views[i].unsignedLongLongValue;
+        double x = xs[i].doubleValue;
+        if (!r_is_objc_ptr(view)) continue;
+        uint64_t layer = r_msg2_main(view, "layer", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(layer)) continue;
         if (r_responds_main(layer, "removeAnimationForKey:"))
             r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);
-        if (!enabled) {
-            r_msg2_main_raw(layer, "setTransform:", &identity, sizeof(identity),
-                            NULL, 0, NULL, 0, NULL, 0);
-            return r_last_main_ok();
-        }
 
         NSNumber *columnKey = @(round(x * 100.0) / 100.0);
         uint64_t animation = animations[columnKey].unsignedLongLongValue;
+        CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
         if (!animation) {
-            CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
             animation = r_msg2_main(r_class("CABasicAnimation"), "new", 0, 0, 0, 0);
-            if (!animation) return false;
+            if (!animation) { ok = false; break; }
             uint64_t value = r_msg2_main_raw(r_class("NSValue"), "valueWithCATransform3D:",
                                               &matrix, sizeof(matrix), NO_ARG, NO_ARG, NO_ARG);
             if (!value || !configure_cylinder_animation(animation, path, value)) {
                 r_release(animation);
-                return false;
+                ok = false;
+                break;
             }
             animations[columnKey] = @(animation);
         }
         uint64_t inv = invAdd[columnKey].unsignedLongLongValue;
         if (!inv) {
             inv = retainAddAnimation(layer, animation, key);
-            if (!inv) return false;
+            if (!inv) { ok = false; break; }
             invAdd[columnKey] = @(inv);
         }
-        if (!r_invocation_invoke_main(inv, layer)) return false;
-
-        // Also keep the model transform in sync for hit testing; the
-        // persistent animation keeps the visual transform across layout passes.
-        CATransform3D matrix = LaraCylinderEffect(rotation, reverse, x);
+        if (!r_invocation_invoke_main(inv, layer)) { ok = false; break; }
         r_msg2_main_raw(layer, "setTransform:", &matrix, sizeof(matrix),
                         NULL, 0, NULL, 0, NULL, 0);
-        if (!r_last_main_ok()) return false;
+        if (!r_last_main_ok()) { ok = false; break; }
 
         uint64_t group = motionGroups[columnKey].unsignedLongLongValue;
         if (!group) {
@@ -513,27 +784,82 @@ bool lara_cylinder(bool enabled, double rotation, bool reverse) {
                 r_msg2_main(view, "addMotionEffect:", group, 0, 0, 0);
             else if (r_responds_main(view, "_addMotionEffect:"))
                 r_msg2_main(view, "_addMotionEffect:", group, 0, 0, 0);
+            if (!r_last_main_ok()) { ok = false; break; }
         }
-        return r_last_main_ok();
-    });
+    }
 
-    if (enabled && newGroups) {
-        // Save the groups even on a partial visit so disabling Cylinder can
-        // always remove every motion effect that was attached.
+    if (newGroups) {
         for (NSNumber *columnKey in motionGroups) {
             uint64_t group = motionGroups[columnKey].unsignedLongLongValue;
             if (group) r_msg2_main(newGroups, "addObject:", group, 0, 0, 0);
         }
-        tl_cyl_state_set(ctrl, newGroups);
-    } else if (!enabled) {
-        tl_cyl_state_set(ctrl, 0);
+        tl_cyl_state_set(ctrl, "laraCylinderMotionGroupsKey", newGroups);
+        r_release(newGroups);
     }
     for (NSNumber *inv in invAdd.allValues) r_release(inv.unsignedLongLongValue);
     for (NSNumber *animation in animations.allValues) r_release(animation.unsignedLongLongValue);
     for (NSNumber *group in motionGroups.allValues) r_release(group.unsignedLongLongValue);
-    if (newGroups) r_release(newGroups);
-    r_release(invRemove);
-    if (path) r_release(path);
+    r_release(path);
     r_release(key);
+    return ok;
+}
+
+bool lara_cylinder(bool enabled, double rotation, bool reverse) {
+    if (enabled && !(rotation >= 30 && rotation <= 180)) return false;
+    uint64_t ctrl = tl_cyl_controller();
+    if (!r_is_objc_ptr(ctrl)) return false;
+
+    if (!enabled) {
+        NSMutableArray<NSNumber *> *views = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
+        tl_cyl_collect_targets(ctrl, views, xs);
+        uint64_t oldGroups = tl_cyl_state_get(ctrl, "laraCylinderMotionGroupsKey");
+        uint64_t oldCount = tl_cyl_array_count(oldGroups);
+        if (oldCount > 32) oldCount = 32;
+        uint64_t key = r_cfstr("laraCylinder");
+        CATransform3D identity = {0};
+        identity.m11 = 1.0; identity.m22 = 1.0; identity.m33 = 1.0; identity.m44 = 1.0;
+        for (NSUInteger i = 0; i < views.count; i++) {
+            uint64_t view = views[i].unsignedLongLongValue;
+            if (!r_is_objc_ptr(view)) continue;
+            for (uint64_t gi = 0; gi < oldCount; gi++) {
+                uint64_t group = tl_cyl_array_object(oldGroups, gi);
+                if (group && r_responds_main(view, "removeMotionEffect:"))
+                    r_msg2_main(view, "removeMotionEffect:", group, 0, 0, 0);
+            }
+            uint64_t layer = r_msg2_main(view, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(layer)) {
+                if (r_responds_main(layer, "removeAnimationForKey:"))
+                    r_msg2_main(layer, "removeAnimationForKey:", key, 0, 0, 0);
+                r_msg2_main_raw(layer, "setTransform:", &identity, sizeof(identity),
+                                NULL, 0, NULL, 0, NULL, 0);
+            }
+        }
+        if (key) r_release(key);
+        tl_cyl_state_set(ctrl, "laraCylinderMotionGroupsKey", 0);
+        tl_cyl_drop_own_snapshots(ctrl, !tl_cyl_gravity_has_snapshots(ctrl));
+        return true;
+    }
+
+    bool usingGravity = tl_cyl_gravity_has_snapshots(ctrl);
+    if (usingGravity) {
+        tl_cyl_drop_own_snapshots(ctrl, false);
+    } else {
+        tl_cyl_drop_own_snapshots(ctrl, true);
+        if (!tl_cyl_create_own_snapshots(ctrl)) {
+            ch_logf("[Cylinder] no snapshots could be created\n");
+            return false;
+        }
+    }
+    NSMutableArray<NSNumber *> *views = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
+    tl_cyl_collect_targets(ctrl, views, xs);
+    if (views.count == 0) {
+        ch_logf("[Cylinder] no target views collected usingGravity=%d\n", usingGravity);
+        return false;
+    }
+    bool ok = tl_cyl_apply_to_targets(ctrl, views, xs, rotation, reverse);
+    ch_logf("[Cylinder] applied to %lu snapshot(s) usingGravity=%d ok=%d\n",
+            (unsigned long)views.count, usingGravity, ok);
     return ok;
 }
