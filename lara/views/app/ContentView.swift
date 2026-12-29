@@ -1,3 +1,4 @@
+cat <<'EOF' > lara/views/app/ContentView.swift
 //
 //  ContentView.swift
 //  lara
@@ -15,6 +16,7 @@ struct ContentView: View {
     
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
+    @State private var showDSCheckmark: Bool = false
     
     var body: some View {
         NavigationStack {
@@ -61,10 +63,19 @@ struct ContentView: View {
         Section {
             LabeledContent(content: {
                 if mgr.dsready {
-                    Image(systemName: "checkmark.circle")
+                    if showDSCheckmark {
+                        Image(systemName: "checkmark.circle")
+                    } else {
+                        HStack {
+                            Text("100%")
+                                .monospacedDigit()
+                            ProgressView()
+                        }
+                    }
                 } else if mgr.dsrunning {
                     HStack {
-                        Text("\(Int(mgr.dsprogress * 100))%")
+                        Text("\(Int((min(max(mgr.dsprogress, 0), 1) * 100).rounded()))%")
+                            .monospacedDigit()
                         ProgressView()
                     }
                 } else if mgr.dsattempted && mgr.dsfailed {
@@ -76,6 +87,16 @@ struct ContentView: View {
                     mgr.run()
                 })
                 .disabled(mgr.dsready || mgr.dsrunning || isdebugged())
+            }
+            .onChange(of: mgr.dsready) { _, ready in
+                guard ready else {
+                    showDSCheckmark = false
+                    return
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    showDSCheckmark = true
+                }
             }
             
             if !mgr.hasOffsets {
@@ -297,3 +318,7 @@ struct ContentView: View {
     ContentView()
         .environmentObject(laramgr())
 }
+EOF
+git add lara/views/app/ContentView.swift
+git commit -m "Show 100% before checkmark on exploit completion"
+git push origin main1
