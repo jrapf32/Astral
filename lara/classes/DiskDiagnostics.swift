@@ -123,6 +123,71 @@ enum laraANECacheCleaner {
         }
         return (removed, bytes, errors, notes)
     }
+
+    /// Aggressive full wipe of all ANE model caches.
+    /// Deletes every regular file under known and discovered ANE cache roots,
+    /// then prunes empty directories. Intended for post-sandbox-escape cleanup.
+    static func wipeAll(reason: String) -> (removed: Int, bytes: Int64, errors: [String], notes: [String]) {
+        let fm = FileManager.default
+        var removed = 0
+        var bytes: Int64 = 0
+        var errors: [String] = []
+        var notes: [String] = ["wipeAll reason=\(reason)"]
+        var roots = cacheRoots
+
+        for parent in ["/Library/Caches", "/private/var/mobile/Library/Caches", "/private/var/tmp"] {
+            do {
+                let names = try fm.contentsOfDirectory(atPath: parent)
+                for name in names {
+                    let lower = name.lowercased()
+                    if lower.contains("ane") || lower.contains("neural") || lower.contains("espresso") {
+                        let path = (parent as NSString).appendingPathComponent(name)
+                        if !roots.contains(path) {
+                            roots.append(path)
+                            notes.append("discovered \(path)")
+                        }
+                    }
+                }
+            } catch {
+                errors.append("list \(parent): \(error.localizedDescription)")
+            }
+        }
+
+        for root in roots {
+            guard let enumerator = fm.enumerator(atPath: root) else {
+                errors.append("\(root): unable to enumerate")
+                continue
+            }
+            var directories: [String] = []
+            while let rel = enumerator.nextObject() as? String {
+                let path = (root as NSString).appendingPathComponent(rel)
+                guard let attrs = try? fm.attributesOfItem(atPath: path) else { continue }
+                let type = attrs[.type] as? FileAttributeType
+                if type == .typeDirectory {
+                    directories.append(path)
+                    continue
+                }
+                guard type == .typeRegular else { continue }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                do {
+                    try fm.removeItem(atPath: path)
+                    removed += 1
+                    bytes += size
+                } catch {
+                    if errors.count < 12 {
+                        errors.append("\(path): \(error.localizedDescription)")
+                    }
+                }
+            }
+            for dir in directories.sorted(by: { $0.count > $1.count }) {
+                if let items = try? fm.contentsOfDirectory(atPath: dir), items.isEmpty {
+                    try? fm.removeItem(atPath: dir)
+                }
+            }
+        }
+        notes.append("wipeAll finished removed=\(removed) bytes=\(bytes)")
+        return (removed, bytes, errors, notes)
+    }
 }
 
 enum laraDiskDiag {
