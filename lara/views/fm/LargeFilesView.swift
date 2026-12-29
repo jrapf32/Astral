@@ -740,6 +740,11 @@ struct santanderlargefilesview: View {
                             if readsbx {
                                 Divider()
                                 Button(role: .destructive) {
+                                    cleanANECache()
+                                } label: {
+                                    Label("Clean ANE Model Cache", systemImage: "sparkles")
+                                }
+                                Button(role: .destructive) {
                                     pendingSnapshotDelete = true
                                 } label: {
                                     Label("Delete APFS Snapshots", systemImage: "externaldrive.badge.xmark")
@@ -1187,6 +1192,21 @@ struct santanderlargefilesview: View {
             }
         }
         return (names, nil)
+    }
+
+    private func cleanANECache() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = laraANECacheCleaner.clean(reason: "manual")
+            let freed = ByteCountFormatter.string(
+                fromByteCount: result.bytes, countStyle: .file)
+            var text = "Removed \(result.removed) cached ANE files, freed \(freed)."
+            if !result.errors.isEmpty {
+                text += "\nErrors: " + result.errors.prefix(5).joined(separator: "\n")
+            }
+            DispatchQueue.main.async {
+                msg = santandermsg(title: "ANE Cache Cleanup", text: text)
+            }
+        }
     }
 
     private func deleteAllSnapshots() {

@@ -265,6 +265,19 @@ final class laramgr: ObservableObject {
                 self.sbxready = (r == 0)
                 laraDiskDiag.log("sbxescape end ok=\(self.sbxready)")
                 if self.sbxready {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        let result = laraANECacheCleaner.clean(reason: "sbxescape")
+                        let mb = ByteCountFormatter.string(
+                            fromByteCount: result.bytes, countStyle: .file)
+                        let err = result.errors.isEmpty ? "" :
+                            " errors=\(result.errors.joined(separator: " | "))"
+                        DispatchQueue.main.async {
+                            self?.logmsg("(disk) ane-cache clean: removed=\(result.removed) freed=\(mb)\(err)")
+                            laraDiskDiag.log("ane-cache clean")
+                        }
+                    }
+                }
+                if self.sbxready {
                     self.sbxfailed = false
                     self.logmsg("\nsandbox escape ready!\n")
                 } else {
@@ -734,6 +747,18 @@ final class laramgr: ObservableObject {
                 let success = proc != nil
                 laraDiskDiag.log("rcinit \(process) end ok=\(success)")
                 if success, let proc {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        Thread.sleep(forTimeInterval: 3.0)
+                        let result = laraANECacheCleaner.clean(reason: "rcinit")
+                        let mb = ByteCountFormatter.string(
+                            fromByteCount: result.bytes, countStyle: .file)
+                        let err = result.errors.isEmpty ? "" :
+                            " errors=\(result.errors.joined(separator: " | "))"
+                        DispatchQueue.main.async {
+                            self?.logmsg("(disk) ane-cache rcinit clean: removed=\(result.removed) freed=\(mb)\(err)")
+                            laraDiskDiag.log("ane-cache rcinit clean")
+                        }
+                    }
                     self.logmsg("remote call initialized on \(process)")
                     self.rcLastError = nil
                     // Bind the shared Cyanide Home/Tweak Loader session and

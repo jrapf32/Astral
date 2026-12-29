@@ -28,6 +28,71 @@ struct laraDiskSnapshot {
     let swapFiles: Int
 }
 
+enum laraANECacheCleaner {
+    static let cacheRoots = [
+        "/private/var/mobile/Library/Caches/com.apple.aned",
+        "/private/var/mobile/Library/Caches/com.apple.ANECompilerService",
+        "/private/var/tmp/com.apple.aned"
+    ]
+
+    // Removes old retained ANE model caches and any cache files created during
+    // this app session. Leaving caches from the last few minutes untouched
+    // avoids disturbing models another daemon is actively using.
+    static func clean(reason: String) -> (removed: Int, bytes: Int64, errors: [String]) {
+        let fm = FileManager.default
+        let launch = Date(timeIntervalSinceNow: -ProcessInfo.processInfo.systemUptime)
+        let cutoff = Date().addingTimeInterval(-300)
+        var removed = 0
+        var bytes: Int64 = 0
+        var errors: [String] = []
+
+        for root in cacheRoots {
+            guard fm.fileExists(atPath: root) else { continue }
+            do {
+                _ = try fm.contentsOfDirectory(atPath: root)
+            } catch {
+                errors.append("\(root): \(error.localizedDescription)")
+                continue
+            }
+            guard let enumerator = fm.enumerator(atPath: root) else {
+                errors.append("\(root): unable to enumerate")
+                continue
+            }
+            var directories: [String] = []
+            while let rel = enumerator.nextObject() as? String {
+                let path = (root as NSString).appendingPathComponent(rel)
+                guard let attrs = try? fm.attributesOfItem(atPath: path) else { continue }
+                let type = attrs[.type] as? FileAttributeType
+                if type == .typeDirectory {
+                    directories.append(path)
+                    continue
+                }
+                guard type == .typeRegular else { continue }
+                let mtime = attrs[.modificationDate] as? Date ?? Date()
+                let isOld = mtime < cutoff
+                let isThisSession = mtime >= launch
+                guard isOld || isThisSession else { continue }
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                do {
+                    try fm.removeItem(atPath: path)
+                    removed += 1
+                    bytes += size
+                } catch {
+                    if errors.count < 8 {
+                        errors.append("\(path): \(error.localizedDescription)")
+                    }
+                }
+            }
+            for dir in directories.sorted(by: { $0.count > $1.count }) {
+                if let items = try? fm.contentsOfDirectory(atPath: dir), items.isEmpty {
+                    try? fm.removeItem(atPath: dir)
+                }
+            }
+        }
+        return (removed, bytes, errors)
+    }
+}
+
 enum laraDiskDiag {
     static func snapshot() -> laraDiskSnapshot? {
         var fs = statfs()
