@@ -13,6 +13,13 @@ import UniformTypeIdentifiers
 import Compression
 import Combine
 
+private func themeErrorMessage(_ message: String?, fallback: String) -> String {
+    guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return fallback
+    }
+    return message
+}
+
 private let passcodeThemeStorageRoot = URL(
     fileURLWithPath: "/var/mobile/.DO-NOT-DELETE-lara/PasscodeThemes",
     isDirectory: true
@@ -69,7 +76,7 @@ final class PasscodeThemeManager: ObservableObject {
         )
         
         if !overwrite.ok {
-            throw NSError(domain: "PasscodeTheme", code: 1, userInfo: [ NSLocalizedDescriptionKey: overwrite.message ?? "Could not apply the passcode theme." ]
+            throw NSError(domain: "PasscodeTheme", code: 1, userInfo: [ NSLocalizedDescriptionKey: themeErrorMessage(overwrite.message, fallback: "Could not apply the passcode theme.") ]
             )
         }
     }
@@ -111,7 +118,7 @@ final class PasscodeThemeManager: ObservableObject {
         backupIfNeeded(targetPath: targetPath)
         let overwrite = laramgr.shared.lara_overwritefile(target: targetPath, data: data)
 
-        if !overwrite.ok { throw NSError(domain: "PasscodeTheme", code: 2, userInfo: [NSLocalizedDescriptionKey: overwrite.message ?? "Could not restore the passcode theme."]) }
+        if !overwrite.ok { throw NSError(domain: "PasscodeTheme", code: 2, userInfo: [NSLocalizedDescriptionKey: themeErrorMessage(overwrite.message, fallback: "Could not restore the passcode theme.")]) }
     }
 
     private func backupURLFor(targetPath: String) -> URL {

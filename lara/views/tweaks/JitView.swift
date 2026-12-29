@@ -111,7 +111,7 @@ struct JitView: View {
                 allprocs.removeAll()
             }
         }
-        .onChange(of: mgr.sbxready) { ready in
+        .onChange(of: mgr.sbxready) { _, ready in
             if ready {
                 loadprocs()
             } else {
