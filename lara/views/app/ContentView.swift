@@ -1,4 +1,3 @@
-cat <<'EOF' > lara/views/app/ContentView.swift
 //
 //  ContentView.swift
 //  lara
@@ -88,7 +87,7 @@ struct ContentView: View {
                 })
                 .disabled(mgr.dsready || mgr.dsrunning || isdebugged())
             }
-            .onChange(of: mgr.dsready) { _, ready in
+            .onChange(of: mgr.dsready) { ready in
                 guard ready else {
                     showDSCheckmark = false
                     return
@@ -318,7 +317,3 @@ struct ContentView: View {
     ContentView()
         .environmentObject(laramgr())
 }
-EOF
-git add lara/views/app/ContentView.swift
-git commit -m "Show 100% before checkmark on exploit completion"
-git push origin main1
