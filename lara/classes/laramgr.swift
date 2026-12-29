@@ -6,6 +6,7 @@
 //
 
 import Combine
+import CoreMotion
 import Foundation
 import Darwin
 import notify
@@ -99,6 +100,9 @@ final class laramgr: ObservableObject {
     private var krwResumeInFlight = false
     private var backgroundSuspendPending = false
     private var pendingBackgroundCompletion: (() -> Void)?
+    private let gravityMotionManager = CMMotionManager()
+    private var gravityMotionAngle: Double?
+    private var gravityMotionRunning = false
     var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
@@ -898,6 +902,80 @@ final class laramgr: ObservableObject {
         }
     }
 
+    private func interfaceOrientationForGravity() -> UIInterfaceOrientation {
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene {
+                return ws.interfaceOrientation
+            }
+        }
+        return .portrait
+    }
+
+    private func gravityAngle(from motion: CMDeviceMotion?) -> Double? {
+        guard let g = motion?.gravity else { return nil }
+        let dx: Double
+        let dy: Double
+        // CoreMotion reports gravity in device hardware axes (portrait right /
+        // top). Rotate it into the current interface axes so portrait,
+        // landscape and upside-down all fall toward the floor.
+        switch interfaceOrientationForGravity() {
+        case .landscapeLeft:
+            // UIInterfaceOrientation.landscapeLeft has the home button on the
+            // left (UIDeviceOrientation.landscapeRight): screen down = device +X.
+            dx = g.y; dy = g.x
+        case .landscapeRight:
+            // Home button on the right: screen down = device -X.
+            dx = -g.y; dy = -g.x
+        case .portraitUpsideDown:
+            dx = -g.x; dy = g.y
+        default:
+            dx = g.x; dy = -g.y
+        }
+        guard hypot(dx, dy) > 0.2 else { return nil }
+        return atan2(dy, dx)
+    }
+
+    private func updateGravityMotionAngle(_ motion: CMDeviceMotion?) {
+        if let angle = gravityAngle(from: motion) {
+            gravityMotionAngle = angle
+        }
+    }
+
+    private func releaseGravityPhysicsIfNeeded() {
+        guard rcready else { return }
+        updateGravityMotionAngle(gravityMotionManager.deviceMotion)
+        if let motionAngle = gravityMotionAngle {
+            _ = ch_gravity_set_accelerometer_angle(motionAngle)
+        }
+        _ = ch_gravity_start_pending()
+    }
+
+    func startGravityMotionUpdates() {
+        guard gravityMotionManager.isDeviceMotionAvailable else { return }
+        if !gravityMotionRunning {
+            gravityMotionRunning = true
+            gravityMotionManager.deviceMotionUpdateInterval = 0.05
+            // CoreMotion delivers on the main queue so reading the active
+            // UIWindowScene orientation and updating gravityMotionAngle stays
+            // on the main thread.
+            gravityMotionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                self?.updateGravityMotionAngle(motion)
+            }
+        }
+        // Make sure a sample is available even if Apply and Background happen back-to-back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.gravityMotionAngle == nil else { return }
+            self.updateGravityMotionAngle(self.gravityMotionManager.deviceMotion)
+        }
+    }
+
+    func stopGravityMotionUpdates() {
+        guard gravityMotionRunning else { return }
+        gravityMotionRunning = false
+        gravityMotionAngle = nil
+        gravityMotionManager.stopDeviceMotionUpdates()
+    }
+
     private func performBackgroundSuspend(completion: (() -> Void)?) {
         guard dsready, !krwSuspended, !krwSuspendInFlight else {
             completion?()
@@ -962,9 +1040,7 @@ final class laramgr: ObservableObject {
         // Release any staged Gravity physics now, while RemoteCall is still
         // alive, so the drop is visible on the Home Screen instead of running
         // behind Lara's foreground window.
-        if rcready {
-            _ = ch_gravity_start_pending()
-        }
+        releaseGravityPhysicsIfNeeded()
 
         let finishBackground = { [weak self] in
             guard let self else {

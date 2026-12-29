@@ -165,6 +165,7 @@ bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude
                          double friction, double resistance, double angularResistance, double explosionForce);
 bool ch_gravity_stop(void);
 bool ch_gravity_start_pending(void);
+bool ch_gravity_set_accelerometer_angle(double angle);
 bool ch_gravity_explosion(double force);
 bool ch_gravity_update_angle(double angle, double magnitude);
 void ch_gravity_forget(void);

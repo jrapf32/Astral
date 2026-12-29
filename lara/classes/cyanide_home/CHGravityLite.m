@@ -39,6 +39,8 @@ typedef struct {
 static uint64_t s_gravity_ptrs[8];
 static volatile int s_gravity_ptr_count = 0;
 static volatile bool s_gravity_animation_active = false;
+static double s_gravity_magnitude = 1.0;
+static double s_gravity_angle = M_PI_2;
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
 static const double kGravityLiteSnapshotScale = 1.22;
 
@@ -609,6 +611,8 @@ static int gl_restore_live_items(uint64_t items, uint64_t parents, uint64_t fram
             continue;
         }
 
+        if (r_responds_main(item, "setAutoresizingMask:"))
+            r_msg2_main(item, "setAutoresizingMask:", 0, 0, 0, 0);
         r_msg2_main(parent, "addSubview:", item, 0, 0, 0);
         gl_set_rect(item, "setFrame:", frame);
         restored++;
@@ -1561,12 +1565,25 @@ static bool gl_build_group_in_place(uint64_t groups,
     uint64_t iconViews[ICON_CAP] = {0};
     int iconCount = ch_list_view_icon_views(listView, iconViews, ICON_CAP, true);
     if (iconCount <= 0) {
-        ch_logf("[GRAVITY] keyframes: no SBIconViews on this page\n");
+        ch_logf("[GRAVITY] live: no SBIconViews on this page\n");
         return false;
     }
     GL_CGRect pageBounds = {0};
     if (!gl_get_rect(listView, "bounds", &pageBounds) || !gl_rect_valid(pageBounds)) {
-        ch_logf("[GRAVITY] keyframes: invalid page bounds\n");
+        ch_logf("[GRAVITY] live: invalid page bounds\n");
+        return false;
+    }
+    // Move the real SBIconViews to the page container instead of replacing them
+    // with snapshots, so taps still open apps and empty-space swipes still reach
+    // SpringBoard. The list view stays behind as the restore parent.
+    uint64_t host = gl_safe_msg(listView, "superview", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(host) || host == listView) {
+        ch_logf("[GRAVITY] live: page superview unavailable\n");
+        return false;
+    }
+    GL_CGRect hostBounds = {0};
+    if (!gl_get_rect(host, "bounds", &hostBounds) || !gl_rect_valid(hostBounds)) {
+        ch_logf("[GRAVITY] live: host bounds invalid\n");
         return false;
     }
 
@@ -1583,81 +1600,100 @@ static bool gl_build_group_in_place(uint64_t groups,
         return false;
     }
 
-    uint64_t fallKey = r_cfstr("laraGravityFall");
-    uint64_t spinKey = r_cfstr("laraGravitySpin");
     int added = 0;
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = iconViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
         if (!r_is_objc_ptr(parent) || parent != listView) continue;
-        GL_CGRect frame;
+        GL_CGRect originalFrame;
         GL_CGRect iconBounds;
-        if (!gl_get_rect(icon, "frame", &frame) ||
+        GL_CGRect iconInHost;
+        if (!gl_get_rect(icon, "frame", &originalFrame) ||
             !gl_get_rect(icon, "bounds", &iconBounds) ||
-            !gl_rect_valid(frame) || !gl_rect_valid(iconBounds)) continue;
-        double maxDrop = pageBounds.h - (frame.y + frame.h);
-        if (maxDrop < 0.0) maxDrop = 0.0;
-        double bounce = config.bounce < 0.0 ? 0.0 : (config.bounce > 1.0 ? 1.0 : config.bounce);
-        double bounceH = 2.0 + bounce * 12.0;
-        double d = maxDrop;
-        double vals[8] = { 0.0, d * 0.55, d * 0.90, d, d - bounceH,
-                           d, d - bounceH * 0.35, d };
-        double times[8] = { 0.0, 0.34, 0.54, 0.68, 0.78, 0.88, 0.94, 1.0 };
-        double magnitude = config.magnitude > 0.0 ? config.magnitude : 1.0;
-        double duration = (0.62 + d / 1100.0) / (0.5 + magnitude * 0.5);
-        if (duration < 0.35) duration = 0.35;
-        if (duration > 1.8) duration = 1.8;
-
-        gl_remove_gravity_animations(icon);
-        gl_reset_transform(icon);
-        GL_CGAffineTransform model = { 1.0, 0.0, 0.0, 1.0, 0.0, d };
-        r_msg2_main_raw(icon, "setTransform:", &model, sizeof(model),
-                        NULL, 0, NULL, 0, NULL, 0);
-
-        uint64_t fall = gl_keyframe_animation("transform.translation.y",
-                                              vals, times, 8, duration);
-        uint64_t layer = gl_safe_msg(icon, "layer", 0, 0, 0, 0);
-        if (r_is_objc_ptr(fall) && r_is_objc_ptr(layer) && r_is_objc_ptr(fallKey)) {
-            r_msg2_main(layer, "addAnimation:forKey:", fall, fallKey, 0, 0);
-            r_release(fall);
-        } else if (r_is_objc_ptr(fall)) {
-            r_release(fall);
+            !gl_rect_valid(originalFrame) || !gl_rect_valid(iconBounds) ||
+            !gl_convert_rect_to_view(icon, iconBounds, host, &iconInHost) ||
+            !gl_rect_valid(iconInHost) || !gl_rect_overlaps_bounds(iconInHost, hostBounds)) {
+            continue;
         }
-        if (config.allowsRotation && r_is_objc_ptr(layer) && r_is_objc_ptr(spinKey)) {
-            double base = (((int)(i % 7) - 3) * 0.07);
-            double spinVals[6] = { 0.0, base * 1.8, base * -0.5,
-                                   base * 1.1, base * 0.6, base };
-            double spinTimes[6] = { 0.0, 0.38, 0.62, 0.78, 0.9, 1.0 };
-            uint64_t spin = gl_keyframe_animation("transform.rotation.z",
-                                                  spinVals, spinTimes, 6,
-                                                  duration * 1.05);
-            if (r_is_objc_ptr(spin)) {
-                r_msg2_main(layer, "addAnimation:forKey:", spin, spinKey, 0, 0);
-                r_release(spin);
-            }
-        }
-
-        uint64_t frameValue = gl_value_with_rect(frame);
+        uint64_t frameValue = gl_value_with_rect(originalFrame);
         if (!r_is_objc_ptr(frameValue)) continue;
+        gl_reset_transform(icon);
         gl_array_add(icons, icon);
         gl_array_add(liveItems, icon);
         gl_array_add(liveParents, parent);
         gl_array_add(liveFrames, frameValue);
+        r_msg2_main(host, "addSubview:", icon, 0, 0, 0);
+        gl_set_rect(icon, "setFrame:", iconInHost);
+        if (r_responds_main(icon, "setAutoresizingMask:"))
+            r_msg2_main(icon, "setAutoresizingMask:", 63, 0, 0, 0);
         added++;
     }
-    if (fallKey) r_release(fallKey);
-    if (spinKey) r_release(spinKey);
-
     if (added <= 0) {
-        ch_logf("[GRAVITY] keyframes: no visible icons in page\n");
+        ch_logf("[GRAVITY] live: no visible icons in page\n");
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
         return false;
     }
 
+    uint64_t animator = gl_animator_for_reference_view(host);
+    if (!r_is_objc_ptr(animator)) {
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_release(icons); gl_release(liveItems);
+        gl_release(liveParents); gl_release(liveFrames);
+        return false;
+    }
+
+    uint64_t pendingBehaviors = gl_new_remote("NSMutableArray");
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", icons);
+    if (r_is_objc_ptr(collision)) {
+        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        if (r_responds_main(collision, "setCollisionMode:"))
+            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, collision);
+        gl_release(collision);
+    }
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", icons);
+    if (r_is_objc_ptr(itemBehavior)) {
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
+        gl_set_double(itemBehavior, "setDensity:", 1.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
+        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
+        if (config.allowsRotation && r_responds_main(itemBehavior, "addAngularVelocity:forItem:")) {
+            uint64_t n = gl_array_count(icons);
+            if (n > 256) n = 256;
+            for (uint64_t i = 0; i < n; i++) {
+                uint64_t item = gl_array_object(icons, i);
+                if (!r_is_objc_ptr(item)) continue;
+                double spin = 0.65 + 0.07 * (double)(i % 6);
+                if ((i & 1) != 0) spin = -spin;
+                r_msg2_main_raw(itemBehavior, "addAngularVelocity:forItem:",
+                                &spin, sizeof(spin), &item, sizeof(item),
+                                NULL, 0, NULL, 0);
+            }
+        }
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, itemBehavior);
+        gl_release(itemBehavior);
+    }
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", icons);
+    if (r_is_objc_ptr(gravity)) {
+        gl_set_double(gravity, "setAngle:", M_PI_2);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, gravity);
+        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
+        if (n < 8) {
+            s_gravity_ptrs[n] = gravity;
+            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
+        }
+        gl_release(gravity);
+    }
+
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (r_is_objc_ptr(group)) {
+        gl_dict_set(group, "animator", animator);
+        gl_dict_set(group, "pendingBehaviors", pendingBehaviors);
         gl_dict_set(group, "icons", icons);
         gl_dict_set(group, "snapshots", icons);
         gl_dict_set(group, "liveItems", liveItems);
@@ -1667,16 +1703,20 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_array_add(groups, group);
         gl_release(group);
     } else {
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_release(animator);
         gl_release(icons); gl_release(liveItems);
         gl_release(liveParents); gl_release(liveFrames);
+        if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
 
-    ch_logf("[GRAVITY] Captured %s: %d icon(s) animated (%.0f×%.0f pt, drop=%.0f pt)\n",
-           isDock ? "dock" : "home screen", added, pageBounds.w, pageBounds.h,
-           pageBounds.h);
+    ch_logf("[GRAVITY] Captured %s live: %d icon(s) (%0.f×%.0f pt), pending physics\n",
+           isDock ? "dock" : "home screen", added, hostBounds.w, hostBounds.h);
+    gl_release(animator);
     gl_release(icons); gl_release(liveItems);
     gl_release(liveParents); gl_release(liveFrames);
+    if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }
 
@@ -1688,9 +1728,6 @@ static bool gl_build_group(uint64_t groups,
                            bool useIOS26Path)
 {
     (void)useIOS26Path;
-    if (gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock))
-        return true;
-    ch_logf("[GRAVITY] snapshot capture failed; using persistent keyframes\n");
     return gl_build_group_in_place(groups, listView, iconViewCls, config, isDock);
 }
 
@@ -2120,13 +2157,29 @@ bool ch_gravity_explosion(double force)
     return pulses > 0;
 }
 
+bool ch_gravity_set_accelerometer_angle(double angle)
+{
+    if (!(angle == angle) || angle < -M_PI * 4.0 || angle > M_PI * 4.0) return false;
+    s_gravity_angle = angle;
+    int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
+    if (count <= 0) return s_gravity_animation_active;
+    uint32_t oldSettle = r_settle_us(0);
+    for (int i = 0; i < count; i++) {
+        uint64_t gb = s_gravity_ptrs[i];
+        if (!r_is_objc_ptr(gb)) continue;
+        gl_set_double(gb, "setAngle:", angle);
+        gl_set_double(gb, "setMagnitude:", s_gravity_magnitude);
+    }
+    r_settle_us(oldSettle);
+    return true;
+}
+
 bool ch_gravity_update_angle(double angle, double magnitude)
 {
-    (void)angle;
-    (void)magnitude;
-    if (s_gravity_animation_active) return true;
+    s_gravity_angle = angle;
+    s_gravity_magnitude = magnitude;
     int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
-    if (count <= 0) return false;
+    if (count <= 0) return s_gravity_animation_active;
     uint32_t oldSettle = r_settle_us(0);
     for (int i = 0; i < count; i++) {
         uint64_t gb = s_gravity_ptrs[i];
