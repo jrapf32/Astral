@@ -300,10 +300,10 @@ public class laramgr: ObservableObject {
     public static let shared = laramgr()
 
     // Status flags used by many views
-    public var dsready = false
-    public var vfsready = false
-    public var sbxready = false
-    public var rcready = false
+    @Published public var dsready = false
+    @Published public var vfsready = false
+    @Published public var sbxready = false
+    @Published public var rcready = false
     public var rcrunning = false
     public var eu = false
     public var sbProc: Any? = nil
