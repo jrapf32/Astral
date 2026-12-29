@@ -5,7 +5,9 @@
   <p><a href="#what-were-working-on">Development</a> · <a href="#support">Compatibility</a> · <a href="#features">Features</a> · <a href="#known-issues">Known issues</a> · <a href="#credits">Credits</a></p>
 </div>
 
-We’re [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234), the developers behind this fork of [rooootdev’s LARA](https://github.com/rooootdev/lara). We’re bringing LARA to iOS 27 with Terminus and redesigning the app so you can find a tweak, preview changes, and see what your device supports.
+We’re [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234), the developers behind this fork of [rooootdev’s LARA](https://github.com/rooootdev/lara). LARA Terminus uses **DarkSword** on supported earlier versions of iOS and **Terminus** on supported iOS 27 builds.
+
+We’re redesigning the app so you can find a tweak, preview changes, and see what your device supports.
 
 ## What we’re working on
 
