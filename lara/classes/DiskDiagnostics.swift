@@ -6,6 +6,12 @@
 import Foundation
 import Darwin
 
+@_cdecl("lara_disk_log")
+public func lara_disk_log(_ tag: UnsafePointer<CChar>?) {
+    let text = tag.map { String(cString: $0) } ?? "(null)"
+    laraDiskDiag.log("phase \(text)")
+}
+
 struct laraVFSProbe: Identifiable {
     let id = UUID()
     let path: String
@@ -59,10 +65,37 @@ enum laraDiskDiag {
 
     static func probeProtectedDirectories(_ paths: [String]) -> [laraVFSProbe] {
         guard !paths.isEmpty, laramgr.shared.vfsready else { return [] }
-        let deadline = Date().addingTimeInterval(30)
-        var probes: [laraVFSProbe] = []
 
-        for path in paths {
+        let priorityPrefixes = [
+            "/private/var/mobile/Library",
+            "/private/var/db",
+            "/private/var/containers",
+            "/private/var/MobileSoftwareUpdate",
+            "/private/var/root/Library",
+            "/private/var/wireless/Library",
+            "/private/var/protected",
+            "/private/preboot",
+            "/System/Library",
+        ]
+        let filtered = paths.filter {
+            !$0.hasPrefix("/private/var/tmp/") &&
+            !$0.hasPrefix("/.b/")
+        }
+        let ordered = filtered.sorted { lhs, rhs in
+            func rank(_ path: String) -> Int {
+                priorityPrefixes.firstIndex(where: { path.hasPrefix($0) }) ?? priorityPrefixes.count
+            }
+            let l = rank(lhs), r = rank(rhs)
+            if l != r { return l < r }
+            return lhs < rhs
+        }
+
+        let deadline = Date().addingTimeInterval(45)
+        var probes: [laraVFSProbe] = []
+        vfs_set_quiet(1)
+        defer { vfs_set_quiet(0) }
+
+        for path in ordered {
             if Date() >= deadline { break }
             var bytes: Int64 = 0
             var files = 0
