@@ -1,6 +1,12 @@
 public enum fileloc: String {
     case globalprefs = "/var/mobile/Library/Preferences/.GlobalPreferences.plist"
+    case springboard = "/var/mobile/Library/Preferences/com.apple.springboard.plist"
     case coremotion = "/System/Library/PrivateFrameworks/CoreMotion.framework/CoreMotion"
+    case airdrop = "/var/mobile/Library/Preferences/com.apple.sharingd.plist"
+    case appstore = "/var/mobile/Library/Preferences/com.apple.appstored.plist"
+    case backboardd = "/var/mobile/Library/Preferences/com.apple.backboardd.plist"
+    case notes = "/var/mobile/Library/Preferences/com.apple.mobilenotes.plist"
+    case pasteboard = "/var/mobile/Library/Preferences/com.apple.Pasteboard.plist"
 }
 import SwiftUI
 import UIKit
@@ -510,3 +516,12 @@ public func screentime_enable() -> Bool {
 }
 
 public func ota_set_disabled(_ disabled: Bool) -> Bool { false }
+
+
+public func cy_set_var_rw(_ flag: Int32) {}
+public func unzip_logmsg(_ msg: String) {}
+public func crashproc(_ name: UnsafePointer<CChar>) -> Int32 { 0 }
+public func isdebugged() -> Bool { false }
+public func findcachedataoff(_ key: String) -> Int { 0 }
+public let mgCurrentPath = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
+public func verifyPlist(_ plist: Any, targetPath: String) throws -> Data { Data() }
