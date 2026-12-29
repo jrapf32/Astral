@@ -320,6 +320,14 @@ public class laramgr: ObservableObject {
         return (false, "Not implemented in UI build")
     }
 
+    public func vfsoverwritewithdata(target: String, data: Data) -> Bool {
+        return false
+    }
+
+    public func vfszeropage(at path: String, dumb: Bool) -> Bool {
+        return false
+    }
+
     public func setplistvalue(_ path: String, _ key: String, _ value: Any) -> Bool {
         return false
     }
