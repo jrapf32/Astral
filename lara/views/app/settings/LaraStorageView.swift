@@ -40,9 +40,6 @@ struct LaraStorageView: View {
     }
 }
 
-#if compiler(>=6.2)
-nonisolated
-#endif
 private struct StorageRow: Identifiable, Sendable {
     let name: String
     var id: String { name }

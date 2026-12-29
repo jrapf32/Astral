@@ -1,9 +1,6 @@
 import Foundation
 
 // Serialize writes, resets and lifecycle transitions on one file descriptor.
-#if compiler(>=6.2)
-nonisolated
-#endif
 final class BoundedLogFile: @unchecked Sendable {
     static let maximumBytes = 4 * 1024 * 1024
     private let lock = NSLock()
