@@ -196,7 +196,7 @@ struct AreaView: View {
                     case .glass: LiquidGlassView()
                     case .fonts: FontPicker()
                     case .colors: SystemColor()
-                    case .gestalt: GestaltView()
+                    case .gestalt: TweakPreview(screen: .gestalt)
                     case .decrypt: DecryptView()
                     case .jit: JitView()
                     case .ota: OTAView()
@@ -206,7 +206,7 @@ struct AreaView: View {
                     case .hidden: ShowHiddenIconsView()
                     case .zero: dirtyZeroView()
                     case .remote: RemoteView()
-                    case .spring: SpringBoardView()
+                    case .spring: TweakPreview(screen: .spring)
                     case .card: CardView()
                     case .custom: CustomView()
                     case .limit: AppsView()
@@ -290,7 +290,6 @@ public struct HeaderLabel: View {
     }
 }
 
-@MainActor
 public class Alertinator {
     public static let shared = Alertinator()
     public func alert(title: String, body: String, showCancel: Bool = true) {}
@@ -326,4 +325,9 @@ public class laramgr: ObservableObject {
     }
 
     public func rcinitDaemon() {}
+}
+
+
+extension UIDevice {
+    static func _hasHomeButton() -> Bool { false }
 }
