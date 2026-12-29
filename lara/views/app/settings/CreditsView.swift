@@ -50,6 +50,9 @@ struct CreditsView: View {
                 LinkCreditCell(name: "Alexander124234", description: "Contributor", url: "https://github.com/Alexander124234") {
                     LinkCreditIcon(url: "https://github.com/Alexander124234.png")
                 }
+                LinkCreditCell(name: "stas", description: "Original Tweak Loader", url: "https://x.com/s_kornuta/status/2137286641651708251") {
+                    LinkCreditIcon(url: "https://pbs.twimg.com/profile_images/2036210226391818241/l1zC_Ohu_200x200.jpg")
+                }
             }
             .navigationTitle("Credits")
         }

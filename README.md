@@ -137,6 +137,7 @@ Important Notes:
 - ecc521 for the freed-page KASLR slide resolver used by Terminus
 - forcequit for the Terminus RemoteCall work and layout records
 - <a href="https://github.com/Alexander124234">Alexander124234</a> for contributions
+- <a href="https://x.com/s_kornuta/status/2137286641651708251">stas (@s_kornuta)</a> for the original Tweak Loader
 - Everyone who contributed! (Visible <a href="https://github.com/rooootdev/lara/graphs/contributors">Here</a>)
 
 <br> 

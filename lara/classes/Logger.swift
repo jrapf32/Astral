@@ -273,6 +273,12 @@ class Logger: ObservableObject {
         if isgarbageline(trimmed) {
             return true
         }
+        // Keep ANE cleanup result lines visible even when they contain
+        // "com.apple" paths in their notes or errors.
+        if message.contains("ane-cache wipeAll: removed=") ||
+            message.contains("ane-cache clean: removed=") {
+            return false
+        }
         for fragment in ignoredlogsubstrings {
             if message.contains(fragment) {
                 return true

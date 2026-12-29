@@ -631,13 +631,11 @@ static BOOL KRWDirectLoadClonedModel(
         if (error) *error = KRWTransportError(4, @"invalid model operation");
         return nil;
     }
-    // Reuse a small package slot so clone packages do not accumulate.
-    static const NSUInteger kCloneReusePool = 8;
+    NSString *uuid = NSUUID.UUID.UUIDString;
     NSUInteger sequence = ++_sequence;
-    NSUInteger slot = sequence % kCloneReusePool;
-    NSString *uuid = [NSString stringWithFormat:@"reuse-%lu", (unsigned long)slot];
     NSString *packageName = [NSString stringWithFormat:
-        @"krw-reuse-%@-%lu.anepackage", operationName, (unsigned long)slot];
+        @"%04lu-%@-%@.anepackage", (unsigned long)sequence,
+        operationName, uuid];
     NSURL *packageURL = [_modelDirectory
         URLByAppendingPathComponent:packageName isDirectory:YES];
     NSFileManager *fileManager = NSFileManager.defaultManager;
@@ -882,25 +880,24 @@ static BOOL KRWDirectLoadClonedModel(
                                            error:error];
             }
 
-            // Reuse a small fixed pool of model files and keys to limit
-            // unique .hwx entries that accumulate in the ANE DataVault.
-            static const NSUInteger kReusePool = 16;
-            NSUInteger slot = _sequence % kReusePool;
-            ++_sequence;
+            // Every staged model needs a unique file and key. Reusing a
+            // fixed pool of krw-reuse-* paths/keys lets ANED return stale
+            // staged model state, which leaves the exact-write scratch
+            // context zero and panics AppleH16ANEInterface on its first
+            // graph traversal. Model cleanup/wipes happen after root.
+            NSString *uuid = NSUUID.UUID.UUIDString;
             NSString *filename = [NSString stringWithFormat:
-                @"krw-reuse-%@-%lu.hwx", operationName, (unsigned long)slot];
+                @"%04lu-%@-%@.hwx", (unsigned long)++_sequence,
+                operationName, uuid];
             NSURL *url = [_modelDirectory
                 URLByAppendingPathComponent:filename];
-            // Remove any previous file at this slot so the write is clean.
-            [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
             NSError *writeError = nil;
             if (![data writeToURL:url options:0 error:&writeError]) {
                 if (error) *error = writeError;
                 return nil;
             }
 
-            NSString *key = [NSString stringWithFormat:@"krw-reuse-%@-%lu",
-                             operationName, (unsigned long)slot];
+            NSString *key = [NSString stringWithFormat:@"krw-%@", uuid];
             id model = ((id (*)(id, SEL, id, id))objc_msgSend)(
                 (id)_modelClass, _modelSelector, url, key);
             if (!model || ![model respondsToSelector:_handleSelector]) {
