@@ -369,8 +369,8 @@ public var sbProc: SBProcStub? = SBProcStub()
         return false
     }
 
-    public func setplistvalue(_ path: String, _ key: String, _ value: Any) -> Bool {
-        return false
+    public func setplistvalue(path: String, key: (key: String, value: Any?), force: Bool = false) -> (ok: Bool, message: String) {
+        return (false, "Not implemented in UI build")
     }
 
     public func rcinitDaemon() {}
