@@ -48,6 +48,7 @@ struct LaraLoaderCapabilities: View {
 
         Section("Home Layout") {
             setting(.scale, "Home icon scale", range: "50–150%")
+            setting(.radius, "Home icon corner radius", range: "0–30")
             setting(.columns, "Home columns", range: "3–6")
             setting(.hideLabels, "Home labels")
         }
@@ -149,6 +150,7 @@ struct LaraLoaderCapabilities: View {
             active = true
             switch key {
             case .scale: value = "\(number.intValue)% applied"
+            case .radius: value = String(format: "%.1f pt applied", number.doubleValue)
             case .columns: value = "\(number.intValue) applied"
             case .hideLabels: value = number.boolValue ? "Hidden" : "Default"
             case .theme: value = "Applied"

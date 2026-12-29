@@ -1,7 +1,7 @@
 import Foundation
 
 enum LaraEffect: Equatable, Sendable {
-    case columns(Int), scale(Double), hideLabels(Bool)
+    case columns(Int), scale(Double), radius(Double?), hideLabels(Bool)
     case theme(String, enabled: Bool)
     case gravity(Gravity?)
     case snow(Snow?), iconBounce(Double?), cylinder(Cylinder?)
@@ -34,6 +34,7 @@ enum LaraEffect: Equatable, Sendable {
 final class LaraTweakHost: TweakHost {
     enum Preference: String, CaseIterable {
         case scale = "ch_layout_home_scale"
+        case radius = "ch_layout_icon_radius"
         case columns = "ch_sbc_cols"
         case hideLabels = "ch_sbc_hide_labels"
         case theme = "SnowBoardLiteEnabled"
@@ -41,6 +42,7 @@ final class LaraTweakHost: TweakHost {
         var recordKey: String {
             switch self {
             case .scale: return "TweakLoader.homeScaleOverride"
+            case .radius: return "TweakLoader.radiusOverride"
             case .columns: return "TweakLoader.columnsOverride"
             case .hideLabels: return "TweakLoader.hideLabelsOverride"
             case .theme: return "TweakLoader.themeOverride"
@@ -50,6 +52,7 @@ final class LaraTweakHost: TweakHost {
         func effect(_ value: NSNumber?, themeID: String) -> LaraEffect {
             switch self {
             case .scale: return .scale((value?.doubleValue ?? 100) / 100)
+            case .radius: return .radius(value?.doubleValue)
             case .columns: return .columns(value?.intValue ?? 4)
             case .hideLabels: return .hideLabels(value?.boolValue ?? false)
             case .theme: return .theme(themeID, enabled: value?.boolValue ?? false)
@@ -234,7 +237,10 @@ final class LaraTweakHost: TweakHost {
              supported: columns.map { (3...7).contains($0) } ?? true)
         let scale = settings[.scale].flatMap(Double.init)
         plan(.scale, scale.map { NSNumber(value: ($0 * 100).rounded()) },
-             supported: scale.map { (0.5...1.5).contains($0) } ?? true, relayout: !steps.isEmpty)
+             supported: scale.map { (0.3...1.5).contains($0) } ?? true, relayout: !steps.isEmpty)
+        let radius = settings[.radius].flatMap(Double.init)
+        plan(.radius, radius.map { NSNumber(value: $0) },
+             supported: radius.map { (0...30).contains($0) } ?? true, relayout: !steps.isEmpty)
         plan(.hideLabels, settings[.hideLabels].flatMap(Bool.init).map(NSNumber.init(value:)),
              relayout: !steps.isEmpty && settings[.hideLabels] == "true")
 
@@ -250,7 +256,7 @@ final class LaraTweakHost: TweakHost {
         // Rebuilding the grid/layout on iOS 26+ recreates icon views and drops
         // themed images; reapply the linked theme after layout changes.
         plan(.theme, snapshot.deviceThemeID.map { _ in NSNumber(value: true) },
-             relayout: steps.contains { $0.key == .columns || $0.key == .scale })
+             relayout: steps.contains { $0.key == .columns || $0.key == .scale || $0.key == .radius })
 
         let nextGravity = settings[.gravity].flatMap(Double.init).map {
             LaraEffect.Gravity(magnitude: $0 / 16, angle: .pi / 2 + snapshot.number(.tilt) * .pi / 180)
@@ -332,12 +338,15 @@ final class LaraTweakHost: TweakHost {
                     guard read(key) == before[key], let value = after[key] else {
                         throw LoaderError("A Lara preference changed during apply. Try again.")
                     }
-                    // SnowBoard Lite reads its enabled flag directly from defaults.
+                    // Effects read sibling layout preferences (e.g. the shape
+                    // radius reads the current scale), so publish all changed
+                    // preferences before invoking the effect. Rollback restores
+                    // `before` before running undo steps.
                     if case .theme(let id, _) = step.apply {
                         guard id == selectedTheme else { throw LoaderError("SnowBoard Lite selection changed.") }
-                        write(value, to: key)
-                        expected[key] = value
                     }
+                    write(value, to: key)
+                    expected[key] = value
                 }
                 attempted.append(step)
                 try await runner.run(step.apply)

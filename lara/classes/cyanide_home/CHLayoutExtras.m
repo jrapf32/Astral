@@ -296,6 +296,7 @@ static RC_SBIconImageInfo rc_expected_native_icon_info(void)
 // defeat the stock Folder fallback or compound icon scaling.
 static RC_SBIconImageInfo rc_scaled_icon_info_for_location(uint64_t provider, uint64_t cfg,
                                                            const char *location, double scale,
+                                                           double customRadius,
                                                            NSString *where, const char *tag,
                                                            const RC_SBIconImageInfo *cacheInfo,
                                                            bool haveCacheInfo)
@@ -380,19 +381,29 @@ static RC_SBIconImageInfo rc_scaled_icon_info_for_location(uint64_t provider, ui
         source = "fallback";
     }
 
+    double radius = native.cornerRadius * scale;
+    if (customRadius >= 0.0) {
+        // The shape slider uses the 60 pt SnowBoard/HomePreview baseline
+        // (13.5 = stock rounded corners, 30 = circle). Scale it with the
+        // displayed icon width and clamp to a half-width capsule.
+        radius = (native.width * scale) * (customRadius / 60.0);
+        double maxRadius = fmin(native.width * scale, native.height * scale) * 0.5;
+        if (radius > maxRadius) radius = maxRadius;
+    }
+    if (radius < 0.0) radius = 0.0;
     RC_SBIconImageInfo info = {
         .width        = native.width * scale,
         .height       = native.height * scale,
         .scale        = native.scale,
-        .cornerRadius = native.cornerRadius * scale,
+        .cornerRadius = radius,
     };
     bool updatePrev = haveApplied && !rc_info_equal(&applied, &info);
     rc_icon_info_save_v2(locKey, &native, verified, &info,
                          updatePrev ? &applied : (havePrev ? &prev : NULL),
                          updatePrev || havePrev);
-    ch_logf("[%s] native icon %.1fx%.1f@%.0fx r=%.1f (%s, verified=%d) -> %.1fx%.1f r=%.1f\n", tag,
+    ch_logf("[%s] native icon %.1fx%.1f@%.0fx r=%.1f (%s, verified=%d) -> %.1fx%.1f r=%.1f radius=%.1f\n", tag,
            native.width, native.height, native.scale, native.cornerRadius, source,
-           verified ? 1 : 0, info.width, info.height, info.cornerRadius);
+           verified ? 1 : 0, info.width, info.height, info.cornerRadius, customRadius);
     return info;
 }
 
@@ -727,7 +738,7 @@ static bool rc_dock_spacing(double extraLeft, double extraRight, bool relayout)
     return ok;
 }
 
-bool ch_layout_home_scale_in_session(double scale)
+static bool rc_home_scale_apply(double scale, double customRadius)
 {
     if (scale <= 0.0 || scale > 2.0) return false;
     ch_logf("[HSSCALE] ios=%d scale=%.2f\n", ds_layout_ios_major(), scale);
@@ -741,7 +752,7 @@ bool ch_layout_home_scale_in_session(double scale)
 
     RC_SBIconImageInfo info = rc_scaled_icon_info_for_location(
         rc_list_layout_provider(ctrl, mgr), cfg, "SBIconLocationRoot",
-        scale, @"Home", "HSSCALE", NULL, false);
+        scale, customRadius, @"Home", "HSSCALE", NULL, false);
 
     // Set the size on the root layout config (async, for persistence + future
     // relayouts), then eagerly resize the live icon views so the change shows
@@ -809,7 +820,7 @@ bool ch_layout_home_scale_in_session(double scale)
     return cfgOK && resized == resizable;
 }
 
-bool ch_layout_dock_scale_in_session(double scale)
+static bool rc_dock_scale_apply(double scale, double customRadius)
 {
     if (scale <= 0.0 || scale > 2.0) return false;
     ch_logf("[DOCKSCALE] ios=%d scale=%.2f\n", ds_layout_ios_major(), scale);
@@ -825,7 +836,7 @@ bool ch_layout_dock_scale_in_session(double scale)
 
     RC_SBIconImageInfo info = rc_scaled_icon_info_for_location(
         rc_list_layout_provider(ctrl, mgr), dockCfg, "SBIconLocationDock",
-        scale, @"Dock", "DOCKSCALE", NULL, false);
+        scale, customRadius, @"Dock", "DOCKSCALE", NULL, false);
 
     // Set the dock's icon size on its layout config (async), then eagerly resize
     // the live dock icon views so it shows during the run.
@@ -863,6 +874,16 @@ bool ch_layout_dock_scale_in_session(double scale)
     // otherwise every resizable icon must have verifiably resized. The
     // configuration setter must have been dispatched either way.
     return cfgOK && touched == total;
+}
+
+bool ch_layout_home_scale_in_session(double scale)
+{
+    return rc_home_scale_apply(scale, -1.0);
+}
+
+bool ch_layout_dock_scale_in_session(double scale)
+{
+    return rc_dock_scale_apply(scale, -1.0);
 }
 
 // iOS 26: the (now-immutable) AMUIInfographIconListLayout doesn't have a
@@ -1347,7 +1368,8 @@ static bool ds_layout26_renew_icon_cache(uint64_t mgr, const RC_SBIconImageInfo 
 // caller should use the per-page fallback.
 static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockLV,
                                      const RC_UIEdgeInsets *homeExtra, const RC_UIEdgeInsets *dockExtra,
-                                     double homeScale, double dockScale, bool *unavailable)
+                                     double homeScale, double dockScale, double customRadius,
+                                     bool *unavailable)
 {
     *unavailable = true;
     CFAbsoluteTime perfStart = CFAbsoluteTimeGetCurrent();
@@ -1405,7 +1427,7 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
         CFAbsoluteTime evalStart = CFAbsoluteTimeGetCurrent();
         RC_SBIconImageInfo info = rc_scaled_icon_info_for_location(
             provider, t[i].cfg, t[i].location, t[i].dock ? dockScale : homeScale,
-            t[i].where, "LAYOUT26", &cacheInfo, haveCacheInfo);
+            customRadius, t[i].where, "LAYOUT26", &cacheInfo, haveCacheInfo);
         RC_UIEdgeInsets insets = rc_padded_insets(&t[i].insets, t[i].dock ? dockExtra : homeExtra,
                                                   t[i].where);
         ch_logf("[PERF] LAYOUT26 eval %s: %.1f ms\n", t[i].location,
@@ -1479,7 +1501,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
 
 static bool ch_layout_apply_in_session_ios26(double exL, double exR, double exT, double exB,
                                              double dockExL, double dockExR,
-                                             double homeScale, double dockScale)
+                                             double homeScale, double dockScale,
+                                             double customRadius)
 {
     CFAbsoluteTime perfStart = CFAbsoluteTimeGetCurrent();
     ch_logf("[LAYOUT26] home=+L%.1f/R%.1f/T%.1f/B%.1f dock=+L%.1f/R%.1f homeScale=%.2f dockScale=%.2f\n",
@@ -1502,7 +1525,7 @@ static bool ch_layout_apply_in_session_ios26(double exL, double exR, double exT,
     RC_UIEdgeInsets dockExtra = { .top = 0.0, .left = dockExL, .bottom = 0.0, .right = dockExR };
     bool unavailable = false;
     bool sharedOK = ds_layout26_apply_shared(ctrl, mgr, dockLV, &homeExtra, &dockExtra,
-                                             homeScale, dockScale, &unavailable);
+                                             homeScale, dockScale, customRadius, &unavailable);
     if (!unavailable) {
         ch_logf("[PERF] LAYOUT26 apply: %.1f ms (shared path)\n",
                 (CFAbsoluteTimeGetCurrent() - perfStart) * 1000.0);
@@ -1685,13 +1708,15 @@ static bool ch_layout_apply_in_session_ios26(double exL, double exR, double exT,
     return ios27 ? (anyOk && allOk27) : anyOk;
 }
 
-bool ch_layout_apply_in_session(double exL, double exR, double exT, double exB,
+bool ch_layout_apply_in_session_shape(double exL, double exR, double exT, double exB,
                                        double dockExL, double dockExR,
-                                       double homeScale, double dockScale)
+                                       double homeScale, double dockScale,
+                                       double customRadius)
 {
     if (ds_layout_ios_major() >= 26) {
         return ch_layout_apply_in_session_ios26(exL, exR, exT, exB,
-                                                        dockExL, dockExR, homeScale, dockScale);
+                                                        dockExL, dockExR, homeScale, dockScale,
+                                                        customRadius);
     }
     bool homeOK = rc_home_spacing(exL, exR, exT, exB, false);
     bool dockOK = rc_dock_spacing(dockExL, dockExR, false);
@@ -1700,9 +1725,17 @@ bool ch_layout_apply_in_session(double exL, double exR, double exT, double exB,
         rc_force_manager_relayout(mgr, r_class("NSInvocation"));
     }
     bool ok = homeOK && dockOK;
-    if (homeScale > 0.0) ok &= ch_layout_home_scale_in_session(homeScale);
-    if (dockScale > 0.0) ok &= ch_layout_dock_scale_in_session(dockScale);
+    if (homeScale > 0.0) ok &= rc_home_scale_apply(homeScale, customRadius);
+    if (dockScale > 0.0) ok &= rc_dock_scale_apply(dockScale, customRadius);
     return ok;
+}
+
+bool ch_layout_apply_in_session(double exL, double exR, double exT, double exB,
+                                       double dockExL, double dockExR,
+                                       double homeScale, double dockScale)
+{
+    return ch_layout_apply_in_session_shape(exL, exR, exT, exB,
+                                            dockExL, dockExR, homeScale, dockScale, -1.0);
 }
 
 bool ch_layout_restore_in_session(void)

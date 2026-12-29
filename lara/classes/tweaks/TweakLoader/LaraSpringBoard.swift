@@ -18,6 +18,8 @@ struct LaraSpringBoard: LaraEffectRunner {
         }
         let name: String
         let work: (RemoteCall) -> Bool
+        let layoutRadius: Double = (d.object(forKey: "ch_layout_icon_radius") as? NSNumber)?.doubleValue ?? -1.0
+        let layoutScale: Double = number("ch_layout_home_scale", 100) / 100
         switch effect {
         case .columns(let columns):
             name = "Home columns"
@@ -37,8 +39,22 @@ struct LaraSpringBoard: LaraEffectRunner {
             let dockLeft = number("ch_layout_dock_left"), dockRight = number("ch_layout_dock_right")
             let dockScale = number("ch_layout_dock_scale", 100) / 100
             work = { _ in
-                // The combined entry point selects the iOS 26 transform path.
-                ch_layout_apply_in_session(left, right, top, bottom, dockLeft, dockRight, scale, dockScale)
+                // The combined entry point selects the iOS 26/27 shared layout.
+                ch_layout_apply_in_session_shape(left, right, top, bottom,
+                                                 dockLeft, dockRight, scale, dockScale,
+                                                 layoutRadius)
+            }
+        case .radius(let radius):
+            name = "Home icon shape"
+            ch_layout_prepare_device_info()
+            let left = number("ch_layout_left"), right = number("ch_layout_right")
+            let top = number("ch_layout_top"), bottom = number("ch_layout_bottom")
+            let dockLeft = number("ch_layout_dock_left"), dockRight = number("ch_layout_dock_right")
+            let dockScale = number("ch_layout_dock_scale", 100) / 100
+            work = { _ in
+                ch_layout_apply_in_session_shape(left, right, top, bottom,
+                                                 dockLeft, dockRight, layoutScale, dockScale,
+                                                 radius ?? -1.0)
             }
         case .hideLabels(let hidden):
             name = "Home labels"

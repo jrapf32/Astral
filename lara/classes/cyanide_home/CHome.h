@@ -85,6 +85,9 @@ bool ch_layout_home_scale_in_session(double scale);
 bool ch_layout_dock_scale_in_session(double scale);
 bool ch_layout_apply_in_session(double extraLeft, double extraRight, double extraTop, double extraBottom,
                                 double dockLeft, double dockRight, double homeScale, double dockScale);
+bool ch_layout_apply_in_session_shape(double extraLeft, double extraRight, double extraTop, double extraBottom,
+                                      double dockLeft, double dockRight, double homeScale, double dockScale,
+                                      double customCornerRadius);
 bool ch_layout_restore_in_session(void);
 
 // SpringBoard memory-patch tweaks
