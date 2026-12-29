@@ -205,7 +205,12 @@ struct AreaView: View {
                     case .unblock: WhitelistView()
                     case .hidden: ShowHiddenIconsView()
                     case .zero: dirtyZeroView()
-                    case .tools: ExtraToolsPreview()
+                    case .remote: RemoteView()
+                    case .spring: SpringBoardView()
+                    case .card: CardView()
+                    case .custom: CustomView()
+                    case .limit: AppsView()
+                    case .tools: ToolsView()
                     default: TweakPreview(screen: screen)
                     }
                 }
