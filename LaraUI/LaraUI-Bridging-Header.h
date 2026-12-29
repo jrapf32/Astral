@@ -9,5 +9,5 @@
 #import "offsets.h"
 
 // FilzaJailed27 backend
-#import "lara/filza/sandbox_escape.h"
-#import "lara/filza/terminus_bridge.h"
+#import "sandbox_escape.h"
+#import "terminus_bridge.h"
