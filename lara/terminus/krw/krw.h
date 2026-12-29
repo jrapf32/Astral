@@ -34,6 +34,17 @@ FOUNDATION_EXPORT int krw_init(krw_log_block_t _Nullable logger);
 /// words. Closing that socket first can panic the kernel.
 FOUNDATION_EXPORT int krw_deinit(void);
 
+/// Temporarily restores the kernel socket receive queue and releases the
+/// socket carrier's descriptors/page while keeping the initialized context
+/// available for krw_resume. Call before backgrounding or suspending the app
+/// so a later force-quit cannot close the carrier socket with a fake queue.
+FOUNDATION_EXPORT int krw_suspend(void);
+
+/// Reactivates the carrier after krw_suspend. The exact kernelcache target is
+/// still resident in the context; this re-runs the ANE-assisted socket carrier
+/// setup and selects the socket primitives again.
+FOUNDATION_EXPORT int krw_resume(void);
+
 /// Copies `size` bytes from mapped kernel virtual address `kaddr` into the
 /// caller-owned `output` buffer. The range can be unaligned and can cross
 /// kernel pages. A zero-byte request succeeds without accessing either range.

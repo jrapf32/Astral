@@ -112,6 +112,12 @@ struct lara: App {
                 }
             }
             .onChange(of: scenephase, perform: handleScenePhase)
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIApplication.willTerminateNotification)) { _ in
+                if mgr.dsready {
+                    _ = ds_deinit()
+                }
+            }
             .onChange(of: mgr.sbxready) { ready in
                 if ready {
                     iconthememgr.startPendingFixupIfPossible()
@@ -137,10 +143,6 @@ struct lara: App {
     }
 
     private func handlebg() {
-        if !mgr.rcready && mgr.sbProc == nil {
-            mgr.handleBackgrounded()
-            return
-        }
         let keepSpringBoardRemoteCallAlive = UserDefaults.standard.bool(forKey: "keepSpringBoardRemoteCallAliveIOS16")
         if isIOS16() && keepSpringBoardRemoteCallAlive {
             return

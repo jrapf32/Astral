@@ -94,6 +94,9 @@ final class laramgr: ObservableObject {
     private var lifecycleTeardownInFlight = false
     private var autoReinitAfterBackground = false
     private var sceneIsActive = true
+    private var krwSuspended = false
+    private var krwSuspendInFlight = false
+    private var krwResumeInFlight = false
     var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
@@ -860,6 +863,7 @@ final class laramgr: ObservableObject {
                 self.logmsg("remote call session destroyed")
                 completion?()
                 if self.autoReinitAfterBackground && self.sceneIsActive &&
+                    !self.krwSuspendInFlight && !self.krwSuspended &&
                     self.dsready && !self.rcready && !self.rcrunning {
                     self.autoReinitAfterBackground = false
                     self.logmsg("reinitializing RemoteCall after foreground")
@@ -871,18 +875,106 @@ final class laramgr: ObservableObject {
 
     func handleBackgrounded(completion: (() -> Void)? = nil) {
         sceneIsActive = false
-        if rcready || sbProc != nil || ytProc != nil {
-            autoReinitAfterBackground = rcready || sbProc != nil
-            rcdestroy(completion: completion)
-        } else {
+        let hadRemote = rcready || sbProc != nil || ytProc != nil
+        if hadRemote {
+            autoReinitAfterBackground = true
+        }
+        if krwSuspended || krwSuspendInFlight || !dsready {
             completion?()
+            return
+        }
+
+        let finishBackground = { [weak self] in
+            guard let self else {
+                completion?()
+                return
+            }
+            guard self.dsready && !self.krwSuspended &&
+                  !self.krwSuspendInFlight else {
+                completion?()
+                if self.sceneIsActive { self.handleSceneBecameActive() }
+                return
+            }
+            self.krwSuspendInFlight = true
+            self.cleanupQueue.async {
+                // Restore the app-backed socket receive queue and close its
+                // descriptors while the app is still running. Otherwise a
+                // force-quit lets the kernel close the socket with the fake
+                // queue still installed, panicking in sbflush().
+                let status = ds_suspend_kernel_access()
+                DispatchQueue.main.async {
+                    self.krwSuspendInFlight = false
+                    if status == 0 {
+                        self.krwSuspended = true
+                        self.logmsg("(krw) socket carrier suspended for background")
+                    } else {
+                        self.logmsg("(krw) suspend failed status=\(status)")
+                    }
+                    completion?()
+                    if self.sceneIsActive {
+                        self.handleSceneBecameActive()
+                    }
+                }
+            }
+        }
+
+        if hadRemote {
+            rcdestroy(completion: finishBackground)
+        } else {
+            finishBackground()
+        }
+    }
+
+    private func resumeKernelAccessForForeground(completion: @escaping (Bool) -> Void) {
+        guard krwSuspended, dsready else {
+            completion(true)
+            return
+        }
+        guard !krwResumeInFlight else {
+            completion(false)
+            return
+        }
+        krwResumeInFlight = true
+        cleanupQueue.async {
+            let status = ds_resume_kernel_access()
+            if status != 0 {
+                _ = ds_deinit()
+            }
+            DispatchQueue.main.async {
+                self.krwResumeInFlight = false
+                if status == 0 {
+                    self.krwSuspended = false
+                    self.logmsg("(krw) socket carrier resumed")
+                    completion(true)
+                } else {
+                    self.krwSuspended = false
+                    self.dsready = false
+                    self.logmsg("(krw) resume failed status=\(status); run exploit again")
+                    completion(false)
+                }
+            }
         }
     }
 
     func handleSceneBecameActive() {
         sceneIsActive = true
-        if lifecycleTeardownInFlight {
-            // rcdestroy completion will start the auto-reinit once cleanup is done.
+        if lifecycleTeardownInFlight || krwSuspendInFlight {
+            // Background cleanup completion will resume KRW and/or reinit.
+            return
+        }
+        if krwSuspended {
+            guard !krwResumeInFlight else { return }
+            resumeKernelAccessForForeground { [weak self] ok in
+                guard let self, ok else { return }
+                if self.autoReinitAfterBackground && self.dsready &&
+                    !self.rcready && !self.rcrunning {
+                    self.autoReinitAfterBackground = false
+                    self.logmsg("reinitializing RemoteCall after foreground")
+                    self.rcinit(process: "SpringBoard", migbypass: false)
+                } else if self.rcready {
+                    self.autoReinitAfterBackground = false
+                }
+            }
             return
         }
         if autoReinitAfterBackground && dsready && !rcready && !rcrunning {

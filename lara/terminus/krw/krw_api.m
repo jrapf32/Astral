@@ -173,6 +173,49 @@ int krw_deinit(void) {
     }
 }
 
+int krw_suspend(void) {
+    NSRecursiveLock *lock = KRWAPILock();
+    [lock lock];
+    @try {
+        if (!gContext || !gContext.primitiveActive) return KRWStatusOK;
+        if (![gContext supportsStableSocketCarrier]) return KRWStatusOK;
+        NSError *error = nil;
+        if (![gContext teardownWithError:&error]) {
+            return KRWAPISetError(KRWStatusPrimitiveFailed,
+                [NSString stringWithFormat:@"KRW suspend failed: %@",
+                    error.localizedDescription ?: @"unknown"]);
+        }
+        KRWAPILog(@"KRW primitive suspended; socket queue restored");
+        KRWAPIClearError();
+        return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+int krw_resume(void) {
+    NSRecursiveLock *lock = KRWAPILock();
+    [lock lock];
+    @try {
+        if (!gContext || !gContext.ready) {
+            return KRWAPISetError(KRWStatusNotReady,
+                @"KRW resume requires an initialized context");
+        }
+        if (gContext.primitiveActive) return KRWStatusOK;
+        NSError *error = nil;
+        if (![gContext activatePrimitiveWithError:&error]) {
+            return KRWAPISetError(KRWStatusPrimitiveFailed,
+                [NSString stringWithFormat:@"KRW resume failed: %@",
+                    error.localizedDescription ?: @"unknown"]);
+        }
+        KRWAPILog(@"KRW primitive resumed");
+        KRWAPIClearError();
+        return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
 int krw_kreadbuf(uint64_t address, void *output, size_t size) {
     NSRecursiveLock *lock = KRWAPILock();
     [lock lock];
