@@ -90,3 +90,45 @@ private func makesilentwav(at url: URL) {
     
     try? wavdata.write(to: url)
 }
+
+
+private var liveAudioPlayer: AVAudioPlayer?
+private var liveAudioActive = false
+
+// Silent audio used while a background live tweak (Gravity accelerometer
+// steering) needs Lara to keep receiving background execution time.
+func startLiveAudioKeepAlive() {
+    if liveAudioActive { return }
+    liveAudioActive = true
+    do {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+    } catch {
+        globallogger.log("(ka-live) audio session failed: \(error)")
+        return
+    }
+    let fileurl = getwavurl()
+    if !FileManager.default.fileExists(atPath: fileurl.path) {
+        makesilentwav(at: fileurl)
+    }
+    do {
+        let player = try AVAudioPlayer(contentsOf: fileurl)
+        player.numberOfLoops = -1
+        player.volume = 0.0
+        player.prepareToPlay()
+        player.play()
+        liveAudioPlayer = player
+        globallogger.log("(ka-live) background audio active")
+    } catch {
+        globallogger.log("(ka-live) audio failed: \(error)")
+    }
+}
+
+func stopLiveAudioKeepAlive() {
+    guard liveAudioActive else { return }
+    liveAudioActive = false
+    liveAudioPlayer?.stop()
+    liveAudioPlayer = nil
+    globallogger.log("(ka-live) background audio stopped")
+}

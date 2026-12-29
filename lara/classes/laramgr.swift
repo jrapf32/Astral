@@ -955,13 +955,14 @@ final class laramgr: ObservableObject {
         return ch_gravity_start_pending()
     }
 
-    private func beginGravityKeepAlive(completion: @escaping () -> Void) {
-        guard !gravityKeepAliveActive else {
-            completion()
-            return
+    private func beginGravityLiveKeepAlive() -> Bool {
+        guard rcready else { return false }
+        if gravityKeepAliveActive {
+            startLiveAudioKeepAlive()
+            return true
         }
+        _ = ch_gravity_motion_start()
         gravityKeepAliveActive = true
-        gravityKeepAliveCompletion = completion
         let timer = DispatchSource.makeTimerSource(queue: gravityKeepAliveQueue)
         timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
         timer.setEventHandler { [weak self] in
@@ -970,53 +971,26 @@ final class laramgr: ObservableObject {
         }
         gravityKeepAliveTimer = timer
         timer.resume()
-        logmsg("(gravity) keeping session alive for live accelerometer tilt")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
-            self?.endGravityKeepAlive()
-        }
+        startLiveAudioKeepAlive()
+        logmsg("(gravity) live accelerometer steering active")
+        return true
     }
 
-    // Finish the deferred background teardown after the Gravity fall has had
-    // time to follow device tilt, or immediately if Lara comes foreground.
+    // Stop background accelerometer polling when Lara returns to the
+    // foreground. The RemoteCall session intentionally stays alive while
+    // Gravity is active and is torn down normally once Gravity is disabled.
     private func endGravityKeepAlive() {
         guard gravityKeepAliveActive else { return }
         gravityKeepAliveActive = false
         gravityKeepAliveTimer?.cancel()
         gravityKeepAliveTimer = nil
-        // Let an in-flight poll tick finish before destroying the RPC session.
+        // Let an in-flight poll tick finish before stopping remote motion.
         gravityKeepAliveQueue.sync {}
-        let completion = gravityKeepAliveCompletion
-        gravityKeepAliveCompletion = nil
         if rcready {
             ch_gravity_stop_motion()
         }
-        if sceneIsActive {
-            autoReinitAfterBackground = false
-            completion?()
-            return
-        }
-        guard dsready && !krwSuspended && !krwSuspendInFlight else {
-            completion?()
-            return
-        }
-        let finishBackground = { [weak self] in
-            guard let self else {
-                completion?()
-                return
-            }
-            guard self.dsready && !self.krwSuspended &&
-                  !self.krwSuspendInFlight else {
-                completion?()
-                if self.sceneIsActive { self.handleSceneBecameActive() }
-                return
-            }
-            self.performBackgroundSuspend(completion: completion)
-        }
-        if rcready || sbProc != nil || ytProc != nil {
-            rcdestroy(completion: finishBackground)
-        } else {
-            finishBackground()
-        }
+        stopLiveAudioKeepAlive()
+        logmsg("(gravity) live accelerometer steering paused")
     }
 
     func startGravityMotionUpdates() {
@@ -1116,10 +1090,15 @@ final class laramgr: ObservableObject {
         // alive briefly so the background task can feed live accelerometer
         // tilt into SpringBoard while the icons are falling.
         let gravityStarted = releaseGravityPhysicsIfNeeded()
-        if gravityStarted && hadRemote && dsready && !krwSuspended && !krwSuspendInFlight {
-            autoReinitAfterBackground = true
-            beginGravityKeepAlive(completion: completion ?? {})
-            return
+        let gravityLive = gravityStarted || ch_gravity_live_active()
+        if gravityLive && hadRemote && dsready && !krwSuspended && !krwSuspendInFlight {
+            autoReinitAfterBackground = false
+            if beginGravityLiveKeepAlive() {
+                // End the UIBackgroundTask; silent audio background mode keeps
+                // the process alive for continuous accelerometer steering.
+                completion?()
+                return
+            }
         }
 
         let finishBackground = { [weak self] in
@@ -1178,6 +1157,7 @@ final class laramgr: ObservableObject {
         sceneIsActive = true
         if gravityKeepAliveActive {
             endGravityKeepAlive()
+            autoReinitAfterBackground = false
         }
         if lifecycleTeardownInFlight || krwSuspendInFlight {
             // Background cleanup completion will resume KRW and/or reinit.
