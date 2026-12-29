@@ -270,3 +270,38 @@ struct Pins: View {
         }
     }
 }
+
+// Compatibility stubs (also in Compatibility.swift) so they are always in the main module
+public func doubleSystemVersion() -> Double {
+    let ver = ProcessInfo.processInfo.operatingSystemVersion
+    return Double(ver.majorVersion) + Double(ver.minorVersion) / 100.0
+}
+
+public struct HeaderLabel: View {
+    var text: String
+    var icon: String
+    public init(text: String, icon: String) {
+        self.text = text
+        self.icon = icon
+    }
+    public var body: some View {
+        Label(text, systemImage: icon)
+            .font(.headline)
+    }
+}
+
+@MainActor
+public class Alertinator {
+    public static let shared = Alertinator()
+    public func alert(title: String, body: String, showCancel: Bool = true) {}
+    public func alert(title: String, body: String, showCancel: Bool = true, actionLabel: String = "OK", action: @escaping () -> Void) {}
+}
+
+public class laramgr: ObservableObject {
+    public static let shared = laramgr()
+    public func respring() {}
+    public func lara_overwritefile(target: String, data: Data) -> (ok: Bool, error: String?) {
+        return (false, "Not implemented in UI build")
+    }
+    public func logmsg(_ msg: String) { print(msg) }
+}
