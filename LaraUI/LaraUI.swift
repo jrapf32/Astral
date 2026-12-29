@@ -440,7 +440,6 @@ public func screentime_enable() -> Bool {
 public func ota_set_disabled(_ disabled: Bool) -> Bool { false }
 
 
-public func cy_set_var_rw(_ flag: Int32) {}
 public func unzip_logmsg(_ msg: String) {}
 public func crashproc(_ name: UnsafePointer<CChar>) -> Int32 { 0 }
 public func isdebugged() -> Bool { false }
