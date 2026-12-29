@@ -210,7 +210,7 @@ struct AreaView: View {
                     case .unblock: WhitelistView()
                     case .hidden: ShowHiddenIconsView()
                     case .zero: TweakPreview(screen: .zero)
-                    case .remote: RemoteView()
+                    case .remote: TweakPreview(screen: .remote)
                     case .spring: TweakPreview(screen: .spring)
                     case .card: CardView()
                     case .custom: CustomView()
