@@ -61,19 +61,10 @@ struct TweaksView: View {
                             }
                         }
                         NavigationLink("Appearance previews") { AppearanceWorkbench() }
-                        NavigationLink(destination: LaraLoaderScreen()) {
-                            Label {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Tweak Loader").font(.headline)
-                                    Text("Preview and manage Home Screen tweaks")
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            } icon: {
-                                Image(systemName: "slider.horizontal.3")
-                            }
-                            .frame(minHeight: 52)
-                        }
-                        .accessibilityIdentifier("tweakLoader")
+                    }
+                    Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
+                        NavigationLink("Manage Tweaks", destination: LaraLoaderScreen())
+                            .accessibilityIdentifier("tweakLoader")
                     }
                     deviceTools.disabled(!mgr.dsready)
                 }
