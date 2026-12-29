@@ -1203,6 +1203,9 @@ struct santanderlargefilesview: View {
             if !result.errors.isEmpty {
                 text += "\nErrors: " + result.errors.prefix(5).joined(separator: "\n")
             }
+            if !result.notes.isEmpty {
+                text += "\n" + result.notes.prefix(5).joined(separator: "\n")
+            }
             DispatchQueue.main.async {
                 msg = santandermsg(title: "ANE Cache Cleanup", text: text)
             }

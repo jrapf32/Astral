@@ -32,28 +32,58 @@ enum laraANECacheCleaner {
     static let cacheRoots = [
         "/private/var/mobile/Library/Caches/com.apple.aned",
         "/private/var/mobile/Library/Caches/com.apple.ANECompilerService",
-        "/private/var/tmp/com.apple.aned"
+        "/private/var/tmp/com.apple.aned",
+        "/private/var/tmp/com.apple.ANECompilerService",
+        "/Library/Caches/com.apple.aned",
+        "/Library/Caches/com.apple.ANECompilerService"
     ]
 
     // Removes old retained ANE model caches and any cache files created during
     // this app session. Leaving caches from the last few minutes untouched
     // avoids disturbing models another daemon is actively using.
-    static func clean(reason: String) -> (removed: Int, bytes: Int64, errors: [String]) {
+    static func clean(reason: String) -> (removed: Int, bytes: Int64, errors: [String], notes: [String]) {
         let fm = FileManager.default
         let launch = Date(timeIntervalSinceNow: -ProcessInfo.processInfo.systemUptime)
         let cutoff = Date().addingTimeInterval(-300)
         var removed = 0
         var bytes: Int64 = 0
         var errors: [String] = []
+        var notes: [String] = []
+        var roots = cacheRoots
 
-        for root in cacheRoots {
-            guard fm.fileExists(atPath: root) else { continue }
+        // Discover any differently-named ANE cache directories in the
+        // standard cache parents.
+        for parent in ["/Library/Caches", "/private/var/mobile/Library/Caches", "/private/var/tmp"] {
             do {
-                _ = try fm.contentsOfDirectory(atPath: root)
+                let names = try fm.contentsOfDirectory(atPath: parent)
+                for name in names {
+                    let lower = name.lowercased()
+                    if lower.contains("ane") || lower.contains("neural") || lower.contains("espresso") {
+                        let path = (parent as NSString).appendingPathComponent(name)
+                        if !roots.contains(path) {
+                            roots.append(path)
+                            notes.append("discovered \(path)")
+                        }
+                    }
+                }
             } catch {
-                errors.append("\(root): \(error.localizedDescription)")
+                errors.append("list \(parent): \(error.localizedDescription)")
+            }
+        }
+
+        for root in roots {
+            let rootEntries: [String]
+            do {
+                rootEntries = try fm.contentsOfDirectory(atPath: root)
+            } catch {
+                let ns = error as NSError
+                errors.append("\(root): \(error.localizedDescription) (errno=\(ns.userInfo[NSUnderlyingErrorKey] != nil ? "\(ns.code)" : "\(ns.code)"))")
                 continue
             }
+            let attrs = (try? fm.attributesOfItem(atPath: root)) ?? [:]
+            let owner = attrs[.ownerAccountID] as? NSNumber
+            let perms = attrs[.posixPermissions] as? NSNumber
+            notes.append("\(root): \(rootEntries.count) entries uid=\(owner?.intValue ?? -1) mode=\(String(perms?.intValue ?? 0, radix: 8))")
             guard let enumerator = fm.enumerator(atPath: root) else {
                 errors.append("\(root): unable to enumerate")
                 continue
@@ -89,7 +119,7 @@ enum laraANECacheCleaner {
                 }
             }
         }
-        return (removed, bytes, errors)
+        return (removed, bytes, errors, notes)
     }
 }
 

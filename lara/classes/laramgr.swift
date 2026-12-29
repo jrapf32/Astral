@@ -271,8 +271,10 @@ final class laramgr: ObservableObject {
                             fromByteCount: result.bytes, countStyle: .file)
                         let err = result.errors.isEmpty ? "" :
                             " errors=\(result.errors.joined(separator: " | "))"
+                        let notes = result.notes.isEmpty ? "" :
+                            " notes=\(result.notes.joined(separator: " | "))"
                         DispatchQueue.main.async {
-                            self?.logmsg("(disk) ane-cache clean: removed=\(result.removed) freed=\(mb)\(err)")
+                            self?.logmsg("(disk) ane-cache clean: removed=\(result.removed) freed=\(mb)\(err)\(notes)")
                             laraDiskDiag.log("ane-cache clean")
                         }
                     }
@@ -754,8 +756,10 @@ final class laramgr: ObservableObject {
                             fromByteCount: result.bytes, countStyle: .file)
                         let err = result.errors.isEmpty ? "" :
                             " errors=\(result.errors.joined(separator: " | "))"
+                        let notes = result.notes.isEmpty ? "" :
+                            " notes=\(result.notes.joined(separator: " | "))"
                         DispatchQueue.main.async {
-                            self?.logmsg("(disk) ane-cache rcinit clean: removed=\(result.removed) freed=\(mb)\(err)")
+                            self?.logmsg("(disk) ane-cache rcinit clean: removed=\(result.removed) freed=\(mb)\(err)\(notes)")
                             laraDiskDiag.log("ane-cache rcinit clean")
                         }
                     }
