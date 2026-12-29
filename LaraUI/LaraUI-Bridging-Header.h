@@ -21,6 +21,7 @@
 #import "screentime.h"
 #import "classes/cyanide_home/CHome.h"
 #import "classes/TweakLoader.h"
+#import "classes/cyanide_status/snowboardlite.h"
 
 // FilzaJailed27 backend
 #import "sandbox_escape.h"

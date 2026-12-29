@@ -1232,6 +1232,34 @@ fileRef = "000000000000000000000019";
 			isa = "PBXBuildFile";
 			fileRef = "C00000000000000000000206";
 		};
+		D00000000000000000000300 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000300";
+		};
+		D00000000000000000000301 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000301";
+		};
+		D00000000000000000000302 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000302";
+		};
+		D00000000000000000000303 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000303";
+		};
+		D00000000000000000000304 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000304";
+		};
+		D00000000000000000000305 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000305";
+		};
+		D00000000000000000000306 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000306";
+		};
 00000000000000000000001B = {
 isa = "PBXGroup";
 children = ("000000000000000000000009", "00000000000000000000000B", "00000000000000000000000D", "00000000000000000000000F", "000000000000000000000011", "000000000000000000000013", "000000000000000000000015", "0000000000000000000000A1", "000000000000000000000017", "000000000000000000000019");
@@ -1291,10 +1319,59 @@ sourceTree = "<group>";
 			path = "lara/classes/TweakLoader.m";
 			sourceTree = "<group>";
 		};
+		C00000000000000000000300 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/SnowBoardLiteAPI.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000301 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/snowboardlite.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000302 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/themer.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000303 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/SBLArchiveExtractor.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000304 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/map_app.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000305 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/sb_walk.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000306 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/cyanide_status/CYRemoteCompat.m";
+			sourceTree = "<group>";
+		};
 00000000000000000000001D = {
 isa = "PBXSourcesBuildPhase";
 buildActionMask = 2147483647;
 files = (
+				"D00000000000000000000306",
+				"D00000000000000000000305",
+				"D00000000000000000000304",
+				"D00000000000000000000303",
+				"D00000000000000000000302",
+				"D00000000000000000000301",
+				"D00000000000000000000300",
 				"D00000000000000000000206",
 				"D00000000000000000000205",
 				"D00000000000000000000204",
