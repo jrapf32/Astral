@@ -98,10 +98,12 @@ enum laraANECacheCleaner {
                     continue
                 }
                 guard type == .typeRegular else { continue }
-                let mtime = attrs[.modificationDate] as? Date ?? Date()
-                let isOld = mtime < cutoff
-                let isThisSession = mtime >= launch
-                guard isOld || isThisSession else { continue }
+                // These directories are pure regenerable ANE model caches.
+                // Once the kernel-level root helper can enter the DataVault,
+                // remove every regular cache file rather than waiting for the
+                // deferred aned GC.
+                _ = cutoff
+                _ = launch
                 let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
                 do {
                     try fm.removeItem(atPath: path)
