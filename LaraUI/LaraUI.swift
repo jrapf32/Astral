@@ -451,7 +451,8 @@ public func verifyPlist(_ plist: Any, targetPath: String) throws -> Data { Data(
 
 public class GlobalLogger {
     public static let shared = GlobalLogger()
-    public func log(_ msg: String) {}
+    public var logs: [String] = []
+    public func log(_ msg: String) { logs.append(msg) }
 }
 public let globallogger = GlobalLogger.shared
 
