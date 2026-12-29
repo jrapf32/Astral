@@ -203,7 +203,7 @@ struct AreaView: View {
                         .environmentObject(studio)
                         .tint(studio.config.accent.color)
                     case .darkboard: DarkBoardRealView()
-                    case .passcode: PasscodeView()
+                    case .passcode: PasscodeView(mgr: laramgr.shared)
                     case .glass: TweakPreview(screen: .glass)
                     case .fonts: FontPicker()
                     case .colors: SystemColor()
