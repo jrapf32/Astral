@@ -46,27 +46,32 @@ struct RunPreview: View {
         .task(id: running) {
             guard running else { return }
             percent = 5
-            // Follow lara-f2 style: set callbacks, force Terminus, retry once
             let result = await Task.detached {
                 ds_set_kernel_backend(1)
-                ds_set_progress_callback { p in
-                    Task { @MainActor in
-                        // percent is local; we only log for now
-                    }
-                }
                 var r = ds_run()
                 if r != 0 {
-                    // single retry after brief pause (lara-f2 does up to 3)
                     try? await Task.sleep(for: .seconds(1.5))
                     r = ds_run()
                 }
                 return r
             }.value
-            percent = 100
+            percent = 60
             running = false
             if result == 0 {
-                studio.record("Terminus exploit injected successfully")
+                studio.record("Terminus exploit injected")
+                // Post-exploit: sandbox escape (Filza-style, same as lara-f2 sbx path)
+                percent = 75
+                let sbx = await Task.detached {
+                    FilzaBackend.escapeSandbox()
+                }.value
+                percent = 100
+                if sbx {
+                    studio.record("Sandbox escape ready")
+                } else {
+                    studio.record("Sandbox escape failed: \(FilzaBackend.lastStatus)", .error)
+                }
             } else {
+                percent = 100
                 studio.record("Exploit injection failed (code \(result))", .error)
             }
         }
