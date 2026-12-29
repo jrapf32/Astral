@@ -184,10 +184,21 @@ struct LaraFileExplorer: View {
                 .disabled(!model.canGoUp)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    model.reload()
+                Menu {
+                    Button {
+                        model.reload()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        let ok = FilzaBackend.escapeSandbox()
+                        studio.record(ok ? "Sandbox escape succeeded" : "Sandbox escape failed: \(FilzaBackend.lastStatus)", ok ? .info : .error)
+                    } label: {
+                        Label("Escape Sandbox", systemImage: "lock.open")
+                    }
+                    .disabled(!FilzaBackend.isSupported)
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "ellipsis.circle")
                 }
             }
         }
