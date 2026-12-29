@@ -193,7 +193,7 @@ struct AreaView: View {
                         .tint(studio.config.accent.color)
                     case .darkboard: DarkBoardRealView()
                     case .passcode: PasscodeView()
-                    case .glass: LiquidGlassView()
+                    case .glass: TweakPreview(screen: .glass)
                     case .fonts: FontPicker()
                     case .colors: SystemColor()
                     case .gestalt: TweakPreview(screen: .gestalt)
