@@ -6,6 +6,7 @@ private struct DarkBoardExploreAlert: Identifiable {
 }
 
 struct DarkBoardExploreView: View {
+    var previewOnly = false
     @ObservedObject private var gallery = IconThemeGalleryManager.shared
     @ObservedObject private var themes = IconThemeManager.shared
 
@@ -17,12 +18,21 @@ struct DarkBoardExploreView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                if previewOnly {
+                    Label("Preview only. System icon replacement is unavailable.", systemImage: "info.circle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if gallery.loadError != nil && !gallery.themes.isEmpty {
+                    Text("Refresh failed. Showing the last loaded themes. Pull down to retry.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 filterBar
                 content
             }
             .padding()
         }
-        .navigationTitle("Explore")
+        .navigationTitle(previewOnly ? "DarkBoard" : "Explore")
         .searchable(text: $searchTerm, prompt: "Search themes or authors")
         .refreshable {
             await gallery.loadThemes(forceRefresh: true)
@@ -107,15 +117,18 @@ struct DarkBoardExploreView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 80)
         } else if displayedThemes.isEmpty {
-            Text("No themes matched your search.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 80)
+            VStack(spacing: 12) {
+                Text(searchTerm.isEmpty ? "The gallery is empty." : "No themes matched your search.")
+                if !searchTerm.isEmpty {
+                    Button("Clear search") { searchTerm = "" }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 80)
         } else {
             LazyVStack(spacing: 14) {
                 ForEach(displayedThemes) { theme in
-                    GalleryThemeCard(theme: theme, previewURL: gallery.previewURL(for: theme), isImported: themes.theme(named: theme.name) != nil, isDownloading: gallery.isDownloading(theme)) {
+                    GalleryThemeCard(theme: theme, previewURL: gallery.previewURL(for: theme), isImported: !previewOnly && themes.theme(named: theme.name) != nil, isDownloading: gallery.isDownloading(theme), previewOnly: previewOnly) {
                         Task {
                             do {
                                 try await gallery.downloadAndImport(theme)
@@ -136,7 +149,10 @@ private struct GalleryThemeCard: View {
     let previewURL: URL?
     let isImported: Bool
     let isDownloading: Bool
+    let previewOnly: Bool
     let onDownload: () -> Void
+    @State private var enlarged: Image?
+    @State private var attempt = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -146,12 +162,36 @@ private struct GalleryThemeCard: View {
                     case let .success(image):
                         image
                             .resizable()
-                            .aspectRatio(contentMode: .fill)
+                            .aspectRatio(contentMode: .fit)
                             .frame(height: 180)
                             .frame(maxWidth: .infinity)
                             .clipped()
+                            .contentShape(Rectangle())
+                            .onTapGesture { enlarged = image }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityLabel("Enlarge preview for \(theme.name)")
+                    case .empty:
+                        ProgressView().frame(maxWidth: .infinity).frame(height: 180)
                     default:
-                        previewPlaceholder
+                        Button { attempt += 1 } label: {
+                            Label("Retry preview", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity).frame(height: 180)
+                        }
+                    }
+                }
+                .id(attempt)
+                .sheet(isPresented: Binding(get: { enlarged != nil }, set: { if !$0 { enlarged = nil } })) {
+                    NavigationStack {
+                        if let enlarged {
+                            enlarged.resizable().scaledToFit()
+                                .navigationTitle(theme.name)
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("Done") { self.enlarged = nil }
+                                    }
+                                }
+                        }
                     }
                 }
             } else {
@@ -178,28 +218,30 @@ private struct GalleryThemeCard: View {
                 }
                 Text(theme.description)
 
-                Button {
-                    Task { await onDownload() }
-                } label: {
-                    HStack {
-                        if isDownloading {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.white)
-                        } else {
-                            Image(systemName: isImported
-                                  ? "arrow.triangle.2.circlepath"
-                                  : "arrow.down.circle")
-                        }
+                if !previewOnly {
+                    Button {
+                        onDownload()
+                    } label: {
+                        HStack {
+                            if isDownloading {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: isImported
+                                      ? "arrow.triangle.2.circlepath"
+                                      : "arrow.down.circle")
+                            }
 
-                        Text(isImported ? "Reimport Theme" : "Import Theme")
+                            Text(isImported ? "Reimport Theme" : "Import Theme")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isDownloading)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isDownloading)
-                .contentShape(Rectangle())
             }
             .padding()
         }

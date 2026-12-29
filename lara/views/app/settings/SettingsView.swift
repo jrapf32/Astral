@@ -71,6 +71,11 @@ struct SettingsView: View {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
                     AppInfoCell()
                     NavigationLink("Lara Storage") { LaraStorageView() }
+                    NavigationLink {
+                        DeviceInformationView()
+                    } label: {
+                        Label("Device Information", systemImage: "info.circle")
+                    }
                     NavigationLink("Credits", destination: CreditsView())
                 }
                 
@@ -177,8 +182,9 @@ struct SettingsView: View {
                                 .foregroundColor(.primary)
                             
                             Text("1. Download the IPSW tool for your device.")
-                            Link("https://github.com/blacktop/ipsw/releases",
-                                 destination: URL(string: "https://github.com/blacktop/ipsw/releases")!)
+                            if let link = URL(string: "https://github.com/blacktop/ipsw/releases") {
+                                Link(link.absoluteString, destination: link)
+                            }
                             
                             Text("2. Extract the archive.")
                             Text("3. Open Terminal.")
@@ -213,6 +219,12 @@ struct SettingsView: View {
                                 if kaenabled { toggleka() }
                             }
                         }
+                    NavigationLink {
+                        HapticSettingsView()
+                    } label: {
+                        Label("Haptics", systemImage: "waveform")
+                    }
+                    NavigationLink("Local Diagnostics") { DiagnosticsSummary() }
                     Toggle("Disable Log Dividers", isOn: $loggerNoBS)
                     Picker("Logs Display", selection: $selectedlogdisplaymode) {
                         ForEach(logsdisplaymode.allCases, id: \.self) { mode in
@@ -332,11 +344,14 @@ struct SettingsView: View {
     
     private func clearKcacheData() {
         let fm = FileManager.default
-        
+        guard let docsPath = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            mgr.logmsg("Cannot clear cache: Documents directory unavailable")
+            return
+        }
+
         UserDefaults.standard.removeObject(forKey: "lara.kernelcache_path")
         UserDefaults.standard.removeObject(forKey: "lara.kernelcache_size")
         
-        let docsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let kernelcacheDocPath = docsPath.appendingPathComponent("kernelcache")
         
         do {

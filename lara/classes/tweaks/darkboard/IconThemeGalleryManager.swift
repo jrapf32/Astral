@@ -59,6 +59,7 @@ final class IconThemeGalleryManager: ObservableObject {
         loadError = nil
         defer { isLoading = false }
 
+        let previousBase = serverBaseURL
         do {
             let baseURL = try await fetchServerBaseURL(forceRefresh: forceRefresh)
             let url = baseURL.appendingPathComponent("icon-themes.json")
@@ -66,9 +67,14 @@ final class IconThemeGalleryManager: ObservableObject {
             guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
                 throw NSError(domain: "IconThemeGallery", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not fetch the Cowabunga theme gallery."])
             }
-            themes = try decoder.decode([GalleryTheme].self, from: data)
+            let decoded = try decoder.decode([GalleryTheme].self, from: data)
+            try Task.checkCancellation()
+            var seen = Set<String>()
+            themes = decoded.filter { seen.insert($0.id).inserted }
         } catch {
-            themes = []
+            // Keep the old catalog and its matching preview URLs together.
+            serverBaseURL = previousBase
+            guard !Task.isCancelled else { return }
             loadError = error.localizedDescription
         }
     }

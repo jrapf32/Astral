@@ -411,7 +411,9 @@ struct RemoteView: View {
                 }
 
                 if !customLastResult.isEmpty {
-                    Text(customLastResult)
+                    Button("Clear displayed result") { customLastResult = "" }
+                    Text(verbatim: customLastResult)
+                        .fixedSize(horizontal: false, vertical: true)
                         .font(.system(.footnote, design: .monospaced))
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
@@ -514,7 +516,15 @@ struct RemoteView: View {
                 Text("Credits")
             }
         }
-        .navigationTitle(Text("Tweaks"))
+        .navigationTitle("RemoteCall Customizer")
+        .safeAreaInset(edge: .bottom) {
+            if running {
+                ProgressView("Working…").padding(10).frame(maxWidth: .infinity).background(.regularMaterial)
+            } else if !mgr.rcready {
+                Label("Session unavailable. Some controls are disabled.", systemImage: "info.circle")
+                    .font(.footnote).padding(10).frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+        }
         .onDisappear {
             if freakyrunning, let proc = mgr.sbProc {
                 stopfreakydog(proc)
