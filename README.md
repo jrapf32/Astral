@@ -1,36 +1,21 @@
 <div align="center">
-  <br>
-  <img src="https://github.com/rooootdev/lara/blob/main/lara.png?raw=true" alt="JESSI Logo" width="200">
-  <br>
-  <h1>LARA</h1>
-
-  <p>A customization toolbox that utilizes DarkSword. iOS 17.0 - iOS 18.7.1 & iOS 26.0.x.</p>
-  <p>iOS 16.7.2 has been tested on A12 (iPhone XS Max). Other iOS 16.x versions may also work, but have not been tested yet.</p>
-  <p>star this repo please :P</p>
+  <img src="https://github.com/rooootdev/lara/blob/main/lara.png?raw=true" alt="LARA logo" width="160">
+  <h1>LARA Terminus</h1>
+  <p>Customize your iPhone or iPad with tools for fonts, Home Screen layouts, the status bar, and more.</p>
+  <p><a href="#what-were-working-on">Development</a> · <a href="#support">Compatibility</a> · <a href="#features">Features</a> · <a href="#known-issues">Known issues</a> · <a href="#credits">Credits</a></p>
 </div>
 
-<p align="center">
-  <a href="https://github.com/rooootdev/lara/stargazers">
-    <img src="https://img.shields.io/github/stars/rooootdev/lara?style=social" alt="GitHub stars">
-  </a>
-  <a href="https://github.com/rooootdev/lara/issues">
-    <img src="https://img.shields.io/github/issues/rooootdev/lara" alt="GitHub issues">
-  </a>
-  <a href="https://github.com/rooootdev/lara/releases">
-    <img src="https://img.shields.io/github/v/release/rooootdev/lara" alt="Release">
-  </a>
-  <a href="https://github.com/rooootdev/lara/actions">
-    <img src="https://img.shields.io/github/actions/workflow/status/rooootdev/lara/build.yml?branch=main&style=flat&logo=github" alt="GitHub Actions">
-  </a>
-</p>
+We’re [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234), the developers behind this fork of [rooootdev’s LARA](https://github.com/rooootdev/lara). We’re bringing LARA to iOS 27 with Terminus and redesigning the app so you can find a tweak, preview changes, and see what your device supports.
 
-<p align="center">
-  <a href="#support">support</a> •
-  <a href="#features">features</a> •
-  <a href="#known-issues">known issues</a> •
-  <a href="#tips">tips</a> •
-  <a href="#credits">credits</a>
-</p>
+## What we’re working on
+
+| Branch | Current focus |
+| --- | --- |
+| [terminus-ios27](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27) · default | Improving stability on iOS 27, reducing storage used by temporary files, and adding diagnostics to help explain failures. |
+| [main1](https://github.com/jrapf32/lara-terminus/tree/main1) | Bringing together appearance search, icon themes, DarkBoard, Liquid Glass controls, passcode styling, and file transfers over FTP. We’re also testing effects like Snow and Gravity Lite on iPhone. |
+| [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui) | Rebuilding the interface in SwiftUI with a device dashboard, tweak previews, a file browser, and appearance preferences. |
+
+These branches are under development. Features vary by branch, device, and iOS build. On some devices a tweak can show **Applied** without a visible change. We’re tracking that behavior alongside Gravity Lite issues on iPhone.
 
 ## Support
 | iOS Version | Support Status |
@@ -51,7 +36,9 @@ Important Notes:
 - YMMV on M-series CPUs. If you are on an M-series device, try going to lara settings, selecting `Modify Offsets`, and setting `t1sz_boot` to `0x11`.
 - Issues involving lara not working on either unsupported or *technically* supported versions will be closed immediately.
 
-## Releases
+## Original LARA releases
+
+The links below are for [rooootdev/lara](https://github.com/rooootdev/lara). See [LARA Terminus releases](https://github.com/jrapf32/lara-terminus/releases) for builds published by this fork.
 <p align="center">
   <h3>Latest Stable</h3>
   <a href="https://celloserenity.github.io/altdirect/?url=https://raw.githubusercontent.com/rooootdev/lara/refs/heads/main/source.json" target="_blank">
@@ -92,8 +79,8 @@ Important Notes:
 - App Decrypt
 
 
-### Coming Soon
-- FTP Server
+### In development
+- FTP server for file transfers on [main1](https://github.com/jrapf32/lara-terminus/tree/main1)
 
 ## Known Issues
 - the kernel may panic when lara is closed from the app switcher.
@@ -128,15 +115,12 @@ Important Notes:
 - respringing is needed to apply springboard changes such as font changes.
 
 ## Credits
+
+- [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234) maintain LARA Terminus.
+- [rooootdev](https://github.com/rooootdev) and the [original LARA contributors](https://github.com/rooootdev/lara/graphs/contributors) built the project this fork is based on.
 - opa334 for the kernel exploit poc, ChOma and XPF
 - AppInstaller iOS for help with offsets
 - AlfieCG for libgrabkernel2
 - 0xjohnny for the OTA Update blocker implementation and the Terminus ANE kernel read/write backend
 - ecc521 for the freed-page KASLR slide resolver used by Terminus
 - forcequit for the Terminus RemoteCall work and layout records
-- <a href="https://github.com/Alexander124234">Alexander124234</a> for contributions
-- <a href="https://x.com/s_kornuta/status/2137286641651708251">stas (@s_kornuta)</a> for the original Tweak Loader
-- Everyone who contributed! (Visible <a href="https://github.com/rooootdev/lara/graphs/contributors">Here</a>)
-
-<br> 
-<div align="center">a beautiful kexploit ❤️</div>
