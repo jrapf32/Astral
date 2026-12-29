@@ -482,7 +482,9 @@ void ch_r_perf_end(const char *label)
     uint64_t settleMS = (now.settleSleptUS - gPerfStartSnapshot.settleSleptUS) / 1000ULL;
     uint64_t clears = rcNow.clearWrites - gPerfStartRC.clearWrites;
     uint64_t checks = rcNow.clearChecks - gPerfStartRC.clearChecks;
-    ch_logf("[PERF] %s: %.1f ms | rc=%llu avg=%.2f ms max=%.2f ms slow=%llu | main=%llu wait=%llu ms | settles=%llu ms | exc_clears=%llu/%llu | init=%llu ms\n",
+    uint64_t pageMaps = rcNow.pageMaps - gPerfStartRC.pageMaps;
+    uint64_t pageMapUS = rcNow.pageMapUS - gPerfStartRC.pageMapUS;
+    ch_logf("[PERF] %s: %.1f ms | rc=%llu avg=%.2f ms max=%.2f ms slow=%llu | main=%llu wait=%llu ms | settles=%llu ms | exc_clears=%llu/%llu | maps=%llu avg=%.1f ms max=%.1f ms | init=%llu ms\n",
            name,
            elapsedUS / 1000.0,
            (unsigned long long)rcCalls,
@@ -494,6 +496,9 @@ void ch_r_perf_end(const char *label)
            (unsigned long long)settleMS,
            (unsigned long long)clears,
            (unsigned long long)checks,
+           (unsigned long long)pageMaps,
+           pageMaps ? (pageMapUS / 1000.0) / pageMaps : 0.0,
+           rcNow.pageMapMaxUS / 1000.0,
            (unsigned long long)(rcNow.initUS / 1000ULL));
 }
 

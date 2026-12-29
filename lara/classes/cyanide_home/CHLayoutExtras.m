@@ -1366,6 +1366,7 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     enum { N = sizeof(t) / sizeof(t[0]) };
     // Read everything first: nothing is touched unless all of it is readable.
     for (int i = 0; i < N; i++) {
+        CFAbsoluteTime cfgStart = CFAbsoluteTimeGetCurrent();
         t[i].cfg = rc_layout_config_for_location(provider, t[i].location);
         if (!t[i].cfg && i == 1) continue;   // no separate widget layout: fine
         if (!t[i].cfg || !rc_read_icon_info(t[i].cfg, &t[i].info) ||
@@ -1374,6 +1375,8 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
             return false;
         }
         if (i == 1 && t[1].cfg == t[0].cfg) t[1].cfg = 0;   // same object: set it once
+        ch_logf("[PERF] LAYOUT26 config %s: %.1f ms\n", t[i].location,
+                (CFAbsoluteTimeGetCurrent() - cfgStart) * 1000.0);
     }
 
     CFAbsoluteTime perfConfig = CFAbsoluteTimeGetCurrent();
@@ -1399,11 +1402,14 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     bool anyChanged = false;
     for (int i = 0; i < N; i++) {
         if (!t[i].cfg) continue;
+        CFAbsoluteTime evalStart = CFAbsoluteTimeGetCurrent();
         RC_SBIconImageInfo info = rc_scaled_icon_info_for_location(
             provider, t[i].cfg, t[i].location, t[i].dock ? dockScale : homeScale,
             t[i].where, "LAYOUT26", &cacheInfo, haveCacheInfo);
         RC_UIEdgeInsets insets = rc_padded_insets(&t[i].insets, t[i].dock ? dockExtra : homeExtra,
                                                   t[i].where);
+        ch_logf("[PERF] LAYOUT26 eval %s: %.1f ms\n", t[i].location,
+                (CFAbsoluteTimeGetCurrent() - evalStart) * 1000.0);
         // Identity scale / zero padding on a stock layout must not tear down
         // and rebuild every Home page. Only touch and rebuild when a value
         // actually differs from what SpringBoard already has.
@@ -1489,6 +1495,8 @@ static bool ch_layout_apply_in_session_ios26(double exL, double exR, double exT,
     uint64_t mgr  = rc_icon_manager_for(ctrl);
     uint64_t dockLV = rc_dock_list_view(ctrl, mgr);
     if (dockLV) ch_logf("[LAYOUT26] dockListView=0x%llx\n", dockLV);
+    ch_logf("[PERF] LAYOUT26 resolve: %.1f ms (dock=%d)\n",
+            (CFAbsoluteTimeGetCurrent() - perfStart) * 1000.0, dockLV ? 1 : 0);
 
     RC_UIEdgeInsets homeExtra = { .top = exT, .left = exL, .bottom = exB, .right = exR };
     RC_UIEdgeInsets dockExtra = { .top = 0.0, .left = dockExL, .bottom = 0.0, .right = dockExR };
