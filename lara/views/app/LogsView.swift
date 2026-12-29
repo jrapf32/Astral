@@ -82,7 +82,7 @@ struct InlineLogSection: View {
             }
             .disabled(logger.clearing)
         } header: {
-            HeaderLabel(text: "Logs", icon: "terminal")
+            Label("Logs", systemImage: "terminal")
         }
         .onDisappear { copy.cancel() }
     }

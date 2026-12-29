@@ -4,6 +4,8 @@ on:
     branches: [terminus-ios27-copy]
     paths:
       - lara/classes/Logger.swift
+      - lara/views/app/LogsView.swift
+      - lara/views/app/settings/LocalDiagnostics.swift
       - Tests/LoggerRegression.swift
       - Tests/run-logger.sh
       - .github/workflows/logger-regression.yml
@@ -19,3 +21,20 @@ jobs:
           persist-credentials: false
       - name: Test console capture and log storage
         run: sh Tests/run-logger.sh
+  ios-check:
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Type-check log views and diagnostics against iOS
+        run: |
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          flags=()
+          if xcrun swiftc -help | grep -- '-default-isolation' >/dev/null; then
+            flags+=(-default-isolation MainActor)
+          fi
+          xcrun swiftc -swift-version 5 -typecheck -sdk "$sdk" -target arm64-apple-ios16.0 \
+            "${flags[@]}" lara/classes/Logger.swift lara/views/app/LogsView.swift \
+            lara/views/app/settings/LocalDiagnostics.swift
