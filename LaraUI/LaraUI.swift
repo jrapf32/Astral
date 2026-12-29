@@ -489,3 +489,21 @@ public enum method: String, CaseIterable {
     case sbx = "Sandbox"
     case both = "Both"
 }
+
+
+extension UIImage {
+    public func resizeToApprox(allowedSizeInBytes: Int) throws -> UIImage? {
+        return self
+    }
+}
+
+public class SantanderChown {
+    public static func chown(path: String, uid: UInt32, gid: UInt32) -> Bool {
+        return false
+    }
+}
+
+public struct ZipArchive {
+    public let entries: [String] = []
+    public init(data: Data) throws {}
+}
