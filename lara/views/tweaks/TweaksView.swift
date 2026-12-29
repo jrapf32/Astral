@@ -14,6 +14,37 @@ struct TweaksView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink(destination: LaraLoaderScreen()) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Tweak Loader").font(.headline)
+                                Text("Preview and manage Home Screen tweaks")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .frame(minHeight: 52)
+                    }
+                    .accessibilityIdentifier("tweakLoader")
+                }
+                deviceTools.disabled(!mgr.dsready)
+            }
+            .navigationTitle("Tweaks")
+            .toolbar {
+                if selectedlogsdisplaymode == .toolbar {
+                    Button(action: {
+                        mgr.showLogs.toggle()
+                    }) {
+                        Image(systemName: "terminal")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var deviceTools: some View {
                 Section(header: HeaderLabel(text: "SpringBoard", icon: "house")) {
                     NavigationLink("RemoteCall Customizer", destination: RemoteView(mgr: mgr))
                         .disabled(!mgr.rcready)
@@ -69,18 +100,5 @@ struct TweaksView: View {
                 }
                 
                 NavigationLink("Extra Tools", destination: ToolsView())
-            }
-            .disabled(!mgr.dsready)
-            .navigationTitle("Tweaks")
-            .toolbar {
-                if selectedlogsdisplaymode == .toolbar {
-                    Button(action: {
-                        mgr.showLogs.toggle()
-                    }) {
-                        Image(systemName: "terminal")
-                    }
-                }
-            }
-        }
     }
 }

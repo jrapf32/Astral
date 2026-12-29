@@ -95,7 +95,7 @@ struct SettingsView: View {
                 } header: {
                     HeaderLabel(text: "Exploit", icon: "ant")
                 } footer: {
-                    Text("Auto uses DarkSword on iOS 16 - 26.0.x and Terminus on iOS 27.0 - 27.2.1. Terminus requires an exact device/build ANE profile. Changing the backend requires restarting the app before running the exploit.")
+                    Text("Auto uses DarkSword on iOS 16 - 26.0.x and Terminus on iOS 27.0 - 27.2.1. Terminus requires the exact kernelcache for this device/build and a compatible ANE layout. Changing the backend requires restarting the app before running the exploit.")
                 }
                 
                 // kernelcache
@@ -161,9 +161,9 @@ struct SettingsView: View {
                     HeaderLabel(text: "Kernelcache", icon: "cpu")
                 } footer: {
                     if (!mgr.hasOffsets && (!mgr.dsready || (!mgr.vfsready && !mgr.sbxready))) {
-                        Text("NOTE: You will have to click \"Run Exploit\" before you can fetch kernelcache.\n\nDeleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue or asking for support in our [Discord](https://discord.gg/gw8PcRF3Jr) server.")
+                        Text("NOTE: You will have to click \"Run Exploit\" before you can fetch kernelcache.\n\nDeleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue.")
                     } else {
-                        Text("Deleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue or asking for support in our [Discord](https://discord.gg/gw8PcRF3Jr) server.")
+                        Text("Deleting and refetching kernelcache may fix some issues. Try doing this before opening a GitHub issue.")
                     }
                 }
                 

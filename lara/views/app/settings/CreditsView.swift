@@ -47,6 +47,9 @@ struct CreditsView: View {
                 LinkCreditCell(name: "leminlimez", description: "Various Cowabunga Tweaks", url: "https://github.com/leminlimez") {
                     LinkCreditIcon(url: "https://github.com/leminlimez.png")
                 }
+                LinkCreditCell(name: "Alexander124234", description: "Contributor", url: "https://github.com/Alexander124234") {
+                    LinkCreditIcon(url: "https://github.com/Alexander124234.png")
+                }
             }
             .navigationTitle("Credits")
         }

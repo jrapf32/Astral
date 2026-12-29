@@ -1,6 +1,6 @@
 <div align="center">
   <br>
-  <a href="https://discord.gg/gw8PcRF3Jr"><img src="https://github.com/rooootdev/lara/blob/main/lara.png?raw=true" alt="JESSI Logo" width="200"></a>
+  <img src="https://github.com/rooootdev/lara/blob/main/lara.png?raw=true" alt="JESSI Logo" width="200">
   <br>
   <h1>LARA</h1>
 
@@ -10,9 +10,6 @@
 </div>
 
 <p align="center">
-  <a href="https://discord.gg/gw8PcRF3Jr">
-    <img src="https://img.shields.io/badge/Discord-Join%20Server-7289DA.svg" alt="Discord">
-  </a>
   <a href="https://github.com/rooootdev/lara/stargazers">
     <img src="https://img.shields.io/github/stars/rooootdev/lara?style=social" alt="GitHub stars">
   </a>
@@ -48,7 +45,7 @@
 | iOS 27.3+ | Not Supported |
 
 ¹ While *technically* affected by the exploit lara abuses, offsets havent been found for these versions and lara therefore doesnt support them.
-² iOS 27.x uses the Terminus ANE kernel read/write backend instead of DarkSword. It requires an exact device/build profile (A13 through A20 Pro). Profiles currently shipped: iPhone 17 / 17 Pro / 17 Pro Max (iPhone18,3 / iPhone18,1 / iPhone18,2) and iPhone 18 Pro / Pro Max (iPhone19,2 / iPhone19,4), plus 24B156 profiles for iPhone 11, iPhone 11 Pro, iPhone SE (2nd generation) and iPad mini (A17 Pro). The iPhone18,x profiles are offline-derived and not yet validated on hardware. Unsupported device/build pairs fail cleanly at init.
+² iOS 27.x uses the Terminus ANE kernel read/write backend instead of DarkSword. It requires the exact kernelcache for the running device/build (downloaded and cached automatically) and a compatible ANE layout. Terminus derives addresses and carrier geometry at runtime rather than using a fixed device-profile table. Upstream-validated pairs include iPhone 11 / 11 Pro / 11 Pro Max, iPhone SE (2nd generation), iPad mini (A17 Pro), iPhone 18 Pro and iPhone Duo; unsupported or ambiguous layouts fail cleanly at init.
 
 Important Notes:
 - This tool does **not** work on M5 or A19 (Pro) devices regardless of iOS version because of MIE.
@@ -139,6 +136,7 @@ Important Notes:
 - 0xjohnny for the OTA Update blocker implementation and the Terminus ANE kernel read/write backend
 - ecc521 for the freed-page KASLR slide resolver used by Terminus
 - forcequit for the Terminus RemoteCall work and layout records
+- <a href="https://github.com/Alexander124234">Alexander124234</a> for contributions
 - Everyone who contributed! (Visible <a href="https://github.com/rooootdev/lara/graphs/contributors">Here</a>)
 
 <br> 

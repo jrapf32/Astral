@@ -90,6 +90,11 @@ final class laramgr: ObservableObject {
     @Published var showrespring: Bool = false
     
     @Published var showLogs: Bool = false
+    private let cleanupQueue = DispatchQueue(label: "com.roooot.lara.cleanup")
+    private var lifecycleTeardownInFlight = false
+    private var autoReinitAfterBackground = false
+    private var sceneIsActive = true
+    var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
     var ytProc = RemoteCall(process: "youtube", useMigFilterBypass: false)
@@ -693,7 +698,7 @@ final class laramgr: ObservableObject {
     
     #if !DISABLE_REMOTECALL
     func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
-        guard dsready, !rcready else {
+        guard dsready, !rcready, !rcrunning, !lifecycleTeardownInFlight else {
             completion?(false)
             return
         }
@@ -703,18 +708,34 @@ final class laramgr: ObservableObject {
         logmsg("initializing remote call on \(process)...")
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.sbProc = RemoteCall(process: process, useMigFilterBypass: migbypass)
+            let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
             
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                let success = self.sbProc != nil
-                if success {
+                guard let self = self else {
+                    proc?.destroy()
+                    completion?(false)
+                    return
+                }
+                if self.lifecycleTeardownInFlight || !self.sceneIsActive {
+                    self.rcrunning = false
+                    if let proc {
+                        self.cleanupQueue.async { proc.destroy() }
+                    }
+                    DispatchQueue.main.async { completion?(false) }
+                    return
+                }
+                self.sbProc = proc
+                let success = proc != nil
+                if success, let proc {
                     self.logmsg("remote call initialized on \(process)")
                     self.rcLastError = nil
+                    // Bind the shared Cyanide Home/Tweak Loader session and
+                    // reopen the whole-operation admission gate.
+                    cy_resume_external_proc()
+                    ch_remote_set_session(proc)
                     self.rcrunning = false
                     self.rcready = true
                 } else {
-                    self.logmsg("remote call init failed on \(process)")
                     let error = RemoteCall.lastInitError()
                     self.rcLastError = error
                     if let error, !error.isEmpty {
@@ -767,18 +788,73 @@ final class laramgr: ObservableObject {
     }
     
     func rcdestroy(completion: (() -> Void)? = nil) {
-        guard rcready else { return }
+        guard rcready || sbProc != nil || ytProc != nil else {
+            completion?()
+            return
+        }
         
         logmsg("destroying remote call session...")
+        if lifecycleTeardownInFlight {
+            completion?()
+            return
+        }
+        lifecycleTeardownInFlight = true
+        ch_remote_begin_drain()
         rcready = false
+        let proc = sbProc
+        let yt = ytProc
+        sbProc = nil
+        ytProc = nil
         
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.sbProc?.destroy()
+        cleanupQueue.async { [weak self] in
+            // Let an in-flight Tweak Loader/Home operation finish using the
+            // live session before the thread state and exception ports go.
+            ch_remote_wait_drain()
+            let preserveTheme = (proc != nil && !proc!.isBroken && proc!.isTargetAlive)
+            cy_clear_external_proc_preserving_theme(preserveTheme)
+            proc?.destroy()
+            yt?.destroy()
             
             DispatchQueue.main.async {
-                self?.logmsg("remote call session destroyed")
+                guard let self else {
+                    completion?()
+                    return
+                }
+                self.lifecycleTeardownInFlight = false
+                self.logmsg("remote call session destroyed")
                 completion?()
+                if self.autoReinitAfterBackground && self.sceneIsActive &&
+                    self.dsready && !self.rcready && !self.rcrunning {
+                    self.autoReinitAfterBackground = false
+                    self.logmsg("reinitializing RemoteCall after foreground")
+                    self.rcinit(process: "SpringBoard", migbypass: false)
+                }
             }
+        }
+    }
+
+    func handleBackgrounded(completion: (() -> Void)? = nil) {
+        sceneIsActive = false
+        if rcready || sbProc != nil || ytProc != nil {
+            autoReinitAfterBackground = rcready || sbProc != nil
+            rcdestroy(completion: completion)
+        } else {
+            completion?()
+        }
+    }
+
+    func handleSceneBecameActive() {
+        sceneIsActive = true
+        if lifecycleTeardownInFlight {
+            // rcdestroy completion will start the auto-reinit once cleanup is done.
+            return
+        }
+        if autoReinitAfterBackground && dsready && !rcready && !rcrunning {
+            autoReinitAfterBackground = false
+            logmsg("reinitializing RemoteCall after foreground")
+            rcinit(process: "SpringBoard", migbypass: false)
+        } else if rcready {
+            autoReinitAfterBackground = false
         }
     }
 
