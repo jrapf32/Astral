@@ -1260,6 +1260,14 @@ fileRef = "000000000000000000000019";
 			isa = "PBXBuildFile";
 			fileRef = "C00000000000000000000306";
 		};
+		D00000000000000000000400 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000400";
+		};
+		D00000000000000000000401 = {
+			isa = "PBXBuildFile";
+			fileRef = "C00000000000000000000401";
+		};
 00000000000000000000001B = {
 isa = "PBXGroup";
 children = ("000000000000000000000009", "00000000000000000000000B", "00000000000000000000000D", "00000000000000000000000F", "000000000000000000000011", "000000000000000000000013", "000000000000000000000015", "0000000000000000000000A1", "000000000000000000000017", "000000000000000000000019");
@@ -1361,10 +1369,24 @@ sourceTree = "<group>";
 			path = "lara/classes/cyanide_status/CYRemoteCompat.m";
 			sourceTree = "<group>";
 		};
+		C00000000000000000000400 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/VarCleanBridge.m";
+			sourceTree = "<group>";
+		};
+		C00000000000000000000401 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.c.objc";
+			path = "lara/classes/CrashReporter.m";
+			sourceTree = "<group>";
+		};
 00000000000000000000001D = {
 isa = "PBXSourcesBuildPhase";
 buildActionMask = 2147483647;
 files = (
+				"D00000000000000000000401",
+				"D00000000000000000000400",
 				"D00000000000000000000306",
 				"D00000000000000000000305",
 				"D00000000000000000000304",
