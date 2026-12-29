@@ -28,6 +28,17 @@ struct SearchTests {
             precondition(matches.first?.page == page, "Title mismatch: \(page.rawValue)")
             precondition(Set(matches.map(\.id)).count == matches.count)
         }
-        print("Appearance search checks passed")
+        var favorites = AppearanceFavorites("unknown||Liquid Glass|Liquid Glass|old")
+        precondition(favorites.pages == [.glass])
+        favorites.toggle(.fonts)
+        favorites.toggle(.preview)
+        favorites.toggle(.glass)
+        precondition(AppearanceFavorites(favorites.stored).pages == [.fonts, .preview])
+        favorites.toggle(.fonts)
+        favorites.toggle(.preview)
+        precondition(favorites.stored.isEmpty)
+        for page in AppearancePage.allCases { favorites.toggle(page) }
+        precondition(AppearanceFavorites(favorites.stored).pages == AppearancePage.allCases)
+        print("Appearance search and favorites checks passed")
     }
 }

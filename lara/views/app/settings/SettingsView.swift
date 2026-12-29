@@ -70,6 +70,11 @@ struct SettingsView: View {
             List {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
                     AppInfoCell()
+                    NavigationLink {
+                        DeviceInformationView()
+                    } label: {
+                        Label("Device Information", systemImage: "info.circle")
+                    }
                     NavigationLink("Credits", destination: CreditsView())
                 }
                 

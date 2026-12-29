@@ -11,6 +11,16 @@ struct TweaksView: View {
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
     @ObservedObject var mgr: laramgr
     @State private var query = ""
+    @AppStorage("lara.appearance.favorites.v1") private var savedFavorites = ""
+    @State private var managingFavorites = false
+
+    private var favorites: AppearanceFavorites { AppearanceFavorites(savedFavorites) }
+
+    private func toggleFavorite(_ page: AppearancePage) {
+        var updated = favorites
+        updated.toggle(page)
+        savedFavorites = updated.stored
+    }
     
     var body: some View {
         NavigationStack {
@@ -24,26 +34,18 @@ struct TweaksView: View {
                     } else {
                         Section("Customization") {
                             ForEach(matches) { match in
-                                let enabled = available(match.page)
-                                NavigationLink {
-                                    destination(for: match.page)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(match.page.rawValue)
-                                        if !match.detail.isEmpty {
-                                            Text(match.detail).font(.subheadline).foregroundStyle(.secondary)
-                                        }
-                                        if !enabled {
-                                            Label("Currently unavailable", systemImage: "lock")
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                                .disabled(!enabled)
+                                pageRow(match.page, detail: match.detail)
                             }
                         }
                     }
                 } else {
+                    if !favorites.pages.isEmpty {
+                        Section("Favorites") {
+                            ForEach(favorites.pages) { page in
+                                pageRow(page, detail: "")
+                            }
+                        }
+                    }
                     Section {
                         NavigationLink("Appearance previews") { AppearanceWorkbench() }
                         NavigationLink(destination: LaraLoaderScreen()) {
@@ -66,15 +68,82 @@ struct TweaksView: View {
             .navigationTitle("Tweaks")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Search customization settings")
-            .toolbar {
-                if selectedlogsdisplaymode == .toolbar {
-                    Button(action: {
-                        mgr.showLogs = true
-                    }) {
-                        Image(systemName: "terminal")
+            .sheet(isPresented: $managingFavorites) {
+                NavigationStack {
+                    List {
+                        Section {
+                            ForEach(AppearancePage.allCases) { page in
+                                let selected = favorites.pages.contains(page)
+                                Button {
+                                    toggleFavorite(page)
+                                } label: {
+                                    HStack {
+                                        Text(page.rawValue).foregroundStyle(.primary)
+                                        Spacer()
+                                        Image(systemName: selected ? "star.fill" : "star")
+                                            .foregroundStyle(selected ? Color.orange : Color.secondary)
+                                    }.contentShape(Rectangle())
+                                }
+                                .accessibilityValue(selected ? "Favorite" : "Not a favorite")
+                            }
+                        } footer: {
+                            Text("Selected screens appear at the top of Tweaks in the order you add them.")
+                        }
+                    }
+                    .navigationTitle("Favorites")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { managingFavorites = false }
+                        }
                     }
                 }
             }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { managingFavorites = true } label: {
+                        Image(systemName: favorites.pages.isEmpty ? "star" : "star.fill")
+                    }
+                    .accessibilityLabel("Manage favorites")
+                }
+                if selectedlogsdisplaymode == .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button { mgr.showLogs = true } label: {
+                            Image(systemName: "terminal")
+                        }
+                        .accessibilityLabel("Show logs")
+                    }
+                }
+            }
+        }
+    }
+
+    private func pageRow(_ page: AppearancePage, detail: String) -> some View {
+        let enabled = available(page)
+        let pinned = favorites.pages.contains(page)
+        return HStack {
+            Button { toggleFavorite(page) } label: {
+                Image(systemName: pinned ? "star.fill" : "star")
+                    .foregroundStyle(pinned ? Color.orange : Color.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel((pinned ? "Remove favorite, " : "Add favorite, ") + page.rawValue)
+            NavigationLink {
+                destination(for: page)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(page.rawValue)
+                    if !detail.isEmpty {
+                        Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if !enabled {
+                        Label("Currently unavailable", systemImage: "lock")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .disabled(!enabled)
         }
     }
 

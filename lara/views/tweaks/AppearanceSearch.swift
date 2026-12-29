@@ -123,3 +123,26 @@ enum AppearancePage: String, CaseIterable, Identifiable {
         }
     }
 }
+
+// Preserve the order of selection and ignore entries from removed pages.
+struct AppearanceFavorites {
+    private(set) var pages: [AppearancePage] = []
+
+    init(_ stored: String) {
+        for id in stored.split(separator: "|") {
+            if let page = AppearancePage(rawValue: String(id)), !pages.contains(page) {
+                pages.append(page)
+            }
+        }
+    }
+
+    var stored: String { pages.map(\.rawValue).joined(separator: "|") }
+
+    mutating func toggle(_ page: AppearancePage) {
+        if pages.contains(page) {
+            pages.removeAll { $0 == page }
+        } else {
+            pages.append(page)
+        }
+    }
+}
