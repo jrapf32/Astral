@@ -11,10 +11,8 @@ struct LogsView: View {
     @ObservedObject var logger: Logger
 
     private let nobullshitkey = "loggernobullshit"
-    private static let logsURL: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("lara.log")
-    }()
+    private static let logsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("lara.log")
 
     var body: some View {
         NavigationStack {
@@ -46,8 +44,10 @@ struct LogsView: View {
             .navigationTitle("Logs")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    ShareLink(item: Self.logsURL) {
-                        Image(systemName: "square.and.arrow.up")
+                    if let url = Self.logsURL {
+                        ShareLink(item: url) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
                     }
 
                     Button {
@@ -59,7 +59,7 @@ struct LogsView: View {
                     }
 
                     Button {
-                        globallogger.clear()
+                        logger.clear()
                     } label: {
                         Image(systemName: "trash")
                     }
