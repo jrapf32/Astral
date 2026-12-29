@@ -97,6 +97,8 @@ final class laramgr: ObservableObject {
     private var krwSuspended = false
     private var krwSuspendInFlight = false
     private var krwResumeInFlight = false
+    private var backgroundSuspendPending = false
+    private var pendingBackgroundCompletion: (() -> Void)?
     var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
@@ -739,14 +741,35 @@ final class laramgr: ObservableObject {
                     completion?(false)
                     return
                 }
-                if self.lifecycleTeardownInFlight || !self.sceneIsActive {
+                if self.lifecycleTeardownInFlight || !self.sceneIsActive ||
+                    self.krwSuspended || self.krwSuspendInFlight {
                     self.rcrunning = false
                     laraDiskDiag.log("rcinit \(process) cancelled")
+                    self.autoReinitAfterBackground = true
                     if let proc {
                         self.cleanupQueue.async { proc.destroy() }
                     }
+                    if self.sceneIsActive && self.backgroundSuspendPending {
+                        self.backgroundSuspendPending = false
+                        let done = self.pendingBackgroundCompletion
+                        self.pendingBackgroundCompletion = nil
+                        done?()
+                        self.handleSceneBecameActive()
+                    } else {
+                        self.completePendingBackgroundCleanup()
+                    }
                     DispatchQueue.main.async { completion?(false) }
                     return
+                }
+                if self.backgroundSuspendPending {
+                    // Background happened while RemoteCall was initialising;
+                    // suspend was deferred so its TRO thread stays valid. If
+                    // we are active again, keep this freshly built session.
+                    self.backgroundSuspendPending = false
+                    let done = self.pendingBackgroundCompletion
+                    self.pendingBackgroundCompletion = nil
+                    self.autoReinitAfterBackground = false
+                    done?()
                 }
                 self.sbProc = proc
                 let success = proc != nil
@@ -774,6 +797,7 @@ final class laramgr: ObservableObject {
                     ch_remote_set_session(proc)
                     self.rcrunning = false
                     self.rcready = true
+                    self.autoReinitAfterBackground = false
                 } else {
                     let error = RemoteCall.lastInitError()
                     self.rcLastError = error
@@ -783,6 +807,7 @@ final class laramgr: ObservableObject {
                         self.logmsg("remote call init failed on \(process)")
                     }
                     self.rcrunning = false
+                    self.completePendingBackgroundCleanup()
                 }
                 completion?(success)
             }
@@ -873,10 +898,61 @@ final class laramgr: ObservableObject {
         }
     }
 
+    private func performBackgroundSuspend(completion: (() -> Void)?) {
+        guard dsready, !krwSuspended, !krwSuspendInFlight else {
+            completion?()
+            return
+        }
+        krwSuspendInFlight = true
+        cleanupQueue.async {
+            // Restore the app-backed socket receive queue and close its
+            // descriptors while the app is still running. Otherwise a
+            // force-quit lets the kernel close the socket with the fake
+            // queue still installed, panicking in sbflush().
+            let status = ds_suspend_kernel_access()
+            DispatchQueue.main.async {
+                self.krwSuspendInFlight = false
+                if status == 0 {
+                    self.krwSuspended = true
+                    self.logmsg("(krw) socket carrier suspended for background")
+                } else {
+                    self.logmsg("(krw) suspend failed status=\(status)")
+                }
+                completion?()
+                if self.sceneIsActive {
+                    self.handleSceneBecameActive()
+                }
+            }
+        }
+    }
+
+    private func completePendingBackgroundCleanup() {
+        guard backgroundSuspendPending else { return }
+        backgroundSuspendPending = false
+        let done = pendingBackgroundCompletion
+        pendingBackgroundCompletion = nil
+        if sceneIsActive {
+            autoReinitAfterBackground = false
+            done?()
+            return
+        }
+        performBackgroundSuspend(completion: done)
+    }
+
     func handleBackgrounded(completion: (() -> Void)? = nil) {
         sceneIsActive = false
         let hadRemote = rcready || sbProc != nil || ytProc != nil
-        if hadRemote {
+        // A RemoteCall setup in flight keeps reading through the socket
+        // carrier. Tearing the carrier down underneath it leaves the newly
+        // created TRO thread waiting forever (getpid timeout). Defer the
+        // socket restore until setup finishes or is cancelled.
+        if rcrunning && !krwSuspended {
+            autoReinitAfterBackground = true
+            backgroundSuspendPending = true
+            pendingBackgroundCompletion = completion
+            return
+        }
+        if hadRemote || rcrunning || krwSuspended {
             autoReinitAfterBackground = true
         }
         if krwSuspended || krwSuspendInFlight || !dsready {
@@ -895,27 +971,7 @@ final class laramgr: ObservableObject {
                 if self.sceneIsActive { self.handleSceneBecameActive() }
                 return
             }
-            self.krwSuspendInFlight = true
-            self.cleanupQueue.async {
-                // Restore the app-backed socket receive queue and close its
-                // descriptors while the app is still running. Otherwise a
-                // force-quit lets the kernel close the socket with the fake
-                // queue still installed, panicking in sbflush().
-                let status = ds_suspend_kernel_access()
-                DispatchQueue.main.async {
-                    self.krwSuspendInFlight = false
-                    if status == 0 {
-                        self.krwSuspended = true
-                        self.logmsg("(krw) socket carrier suspended for background")
-                    } else {
-                        self.logmsg("(krw) suspend failed status=\(status)")
-                    }
-                    completion?()
-                    if self.sceneIsActive {
-                        self.handleSceneBecameActive()
-                    }
-                }
-            }
+            self.performBackgroundSuspend(completion: completion)
         }
 
         if hadRemote {
