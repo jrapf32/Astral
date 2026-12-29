@@ -188,7 +188,9 @@ struct AreaView: View {
                     case .haptics: FeedbackSettings()
                     case .backup: BackupView()
                     case .run: RunPreview()
-                    case .darkboard: IconGallery()
+                    case .loader: LaraLoaderScreen()
+                    case .darkboard: DarkBoardRealView()
+                    case .passcode: PasscodeView()
                     case .tools: ExtraToolsPreview()
                     default: TweakPreview(screen: screen)
                     }
