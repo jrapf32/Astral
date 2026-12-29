@@ -368,7 +368,11 @@ public var sbProc: SBProcStub? = SBProcStub()
     public func fileExists(_ path: String) -> Bool { false }
     public func removeItem(_ path: String) -> Bool { false }
     public func apfsown(_ path: String) -> Bool { false }
-    public func sbxissuetoken(_ path: String) -> Bool { false }
+    public func sbxissuetoken(extClass: String, path: String) -> String? {
+        guard let cstr = sbx_issue_token(extClass, path) else { return nil }
+        defer { sbx_freestr(cstr) }
+        return String(cString: cstr)
+    }
 
     @Published public var sceneTransitioning = false
     @Published public var dsfailed = false
