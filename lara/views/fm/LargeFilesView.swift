@@ -5,6 +5,8 @@
 
 import SwiftUI
 import Combine
+import UIKit
+import Darwin
 
 struct santanderlargefile: Identifiable, Hashable {
     let path: String
@@ -31,7 +33,13 @@ struct santanderlargefile: Identifiable, Hashable {
 
 enum santanderLargeFileScope: String, CaseIterable, Identifiable {
     case folder = "Current Folder"
-    case root = "Entire Device"
+    case root = "Root (/)"
+    case varAlias = "/var"
+    case privateVar = "/private/var"
+    case mobile = "/private/var/mobile"
+    case media = "/private/var/mobile/Media"
+    case dataVolume = "/System/Volumes/Data"
+    case custom = "Custom Path"
 
     var id: String { rawValue }
 }
@@ -62,6 +70,8 @@ struct santanderlargefilescan {
     let files: [santanderlargefile]
     let scanned: Int
     let skipped: Int
+    let resolvedRoot: String
+    let skippedSamples: [String]
 }
 
 final class santanderlargefilemodel: ObservableObject {
@@ -72,6 +82,16 @@ final class santanderlargefilemodel: ObservableObject {
     @Published var skipped = 0
     @Published var current = ""
     @Published var scanRoot = ""
+    @Published var requestedRoot = ""
+    @Published var resolvedRoot = ""
+    @Published var scanMode = "SBX"
+    @Published var scanKind: santanderLargeItemKind = .both
+    @Published var scanMinSize: Int64 = 0
+    @Published var scanIncludeHidden = false
+    @Published var scanFollowSymlinks = true
+    @Published var scanStartedAt: Date?
+    @Published var scanFinishedAt: Date?
+    @Published var skippedSamples: [String] = []
 
     private let stateLock = NSLock()
     private var scanToken = 0
@@ -83,7 +103,14 @@ final class santanderlargefilemodel: ObservableObject {
         stateLock.unlock()
     }
 
-    func scan(root: String, minSize: Int64, includeHidden: Bool, readsbx: Bool, kind: santanderLargeItemKind) {
+    func scan(
+        root: String,
+        minSize: Int64,
+        includeHidden: Bool,
+        readsbx: Bool,
+        kind: santanderLargeItemKind,
+        followSymlinks: Bool
+    ) {
         let token: Int
         stateLock.lock()
         scanToken += 1
@@ -96,8 +123,18 @@ final class santanderlargefilemodel: ObservableObject {
             self.totalBytes = 0
             self.scanned = 0
             self.skipped = 0
+            self.skippedSamples = []
             self.current = root
             self.scanRoot = root
+            self.requestedRoot = root
+            self.resolvedRoot = root
+            self.scanMode = readsbx ? "SBX" : "VFS"
+            self.scanKind = kind
+            self.scanMinSize = minSize
+            self.scanIncludeHidden = includeHidden
+            self.scanFollowSymlinks = followSymlinks
+            self.scanStartedAt = Date()
+            self.scanFinishedAt = nil
             self.scanning = true
         }
 
@@ -109,6 +146,7 @@ final class santanderlargefilemodel: ObservableObject {
                 includeHidden: includeHidden,
                 readsbx: readsbx,
                 kind: kind,
+                followSymlinks: followSymlinks,
                 isCancelled: { self.iscancelled(token: token) },
                 progress: { scanned, skipped, current, files in
                     self.publish(token: token, scanned: scanned, skipped: skipped, current: current, files: files)
@@ -156,7 +194,10 @@ final class santanderlargefilemodel: ObservableObject {
         totalBytes = outcome.files.reduce(0) { $0 + $1.size }
         scanned = outcome.scanned
         skipped = outcome.skipped
+        resolvedRoot = outcome.resolvedRoot
+        skippedSamples = outcome.skippedSamples
         current = ""
+        scanFinishedAt = Date()
         scanning = false
     }
 }
@@ -168,6 +209,7 @@ extension santanderfs {
         includeHidden: Bool,
         readsbx: Bool,
         kind: santanderLargeItemKind,
+        followSymlinks: Bool,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
@@ -177,6 +219,7 @@ extension santanderfs {
                 minSize: minSize,
                 includeHidden: includeHidden,
                 kind: kind,
+                followSymlinks: followSymlinks,
                 isCancelled: isCancelled,
                 progress: progress
             )
@@ -186,6 +229,7 @@ extension santanderfs {
             minSize: minSize,
             includeHidden: includeHidden,
             kind: kind,
+            followSymlinks: followSymlinks,
             isCancelled: isCancelled,
             progress: progress
         )
@@ -197,6 +241,18 @@ extension santanderfs {
             out.removeLast()
         }
         return out.isEmpty ? "/" : out
+    }
+
+    private static func realpathstring(_ path: String) -> String? {
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(path, &buf) != nil else { return nil }
+        let out = String(cString: buf)
+        return out.isEmpty ? nil : out
+    }
+
+    static func resolvelargescanroot(_ root: String) -> String {
+        let normalized = normalizelargescanroot(root)
+        return realpathstring(normalized) ?? normalized
     }
 
     private static func largeitems(
@@ -218,6 +274,7 @@ extension santanderfs {
     }
 
     private static func adddirtotals(path: String, size: Int64, root: String, dirtotals: inout [String: Int64]) {
+        guard size > 0 else { return }
         var dir = (path as NSString).deletingLastPathComponent
         while !dir.isEmpty && dir != root {
             dirtotals[dir, default: 0] += size
@@ -232,68 +289,109 @@ extension santanderfs {
         minSize: Int64,
         includeHidden: Bool,
         kind: santanderLargeItemKind,
+        followSymlinks: Bool,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
-        var options: FileManager.DirectoryEnumerationOptions = []
-        if !includeHidden {
-            options.insert(.skipsHiddenFiles)
-        }
-
-        let normroot = normalizelargescanroot(root)
+        let normroot = resolvelargescanroot(root)
         let skipRoots: Set<String> = ["/dev", "/proc", "/System/Volumes/VM"]
 
         var files: [santanderlargefile] = []
         var dirtotals: [String: Int64] = [:]
-        var scanned = 0
         var skipped = 0
+        var skippedSamples: [String] = []
+        var scanned = 0
         var lastpublish = 0.0
 
-        let en = fm.enumerator(
-            at: URL(fileURLWithPath: normroot),
-            includingPropertiesForKeys: Array(keys),
-            options: options,
-            errorHandler: { _, _ in
-                skipped += 1
-                return true
+        func noteskip(_ path: String, _ reason: String) {
+            skipped += 1
+            if skippedSamples.count < 20 {
+                skippedSamples.append("\(path) — \(reason)")
             }
-        )
+        }
 
-        if let en {
-            for case let url as URL in en {
+        if skipRoots.contains(normroot) {
+            skipped += 1
+            skippedSamples.append("\(normroot) — skipped pseudo filesystem")
+            return santanderlargefilescan(
+                files: [],
+                scanned: 0,
+                skipped: skipped,
+                resolvedRoot: normroot,
+                skippedSamples: skippedSamples
+            )
+        }
+
+        var rootst = stat()
+        guard stat(normroot, &rootst) == 0 else {
+            noteskip(normroot, "unable to stat scan root")
+            return santanderlargefilescan(
+                files: [],
+                scanned: 0,
+                skipped: skipped,
+                resolvedRoot: normroot,
+                skippedSamples: skippedSamples
+            )
+        }
+
+        var visited = Set<String>()
+        visited.insert("\(rootst.st_dev):\(rootst.st_ino)")
+        var stack: [String] = [normroot]
+
+        while let dir = stack.popLast() {
+            if isCancelled() { break }
+
+            let urls: [URL]
+            do {
+                urls = try fm.contentsOfDirectory(
+                    at: URL(fileURLWithPath: dir),
+                    includingPropertiesForKeys: Array(keys),
+                    options: includeHidden ? [] : [.skipsHiddenFiles]
+                )
+            } catch {
+                noteskip(dir, error.localizedDescription)
+                continue
+            }
+
+            for url in urls {
                 if isCancelled() { break }
-
                 let path = url.path
-                if skipRoots.contains(path) {
-                    en.skipDescendants()
+
+                guard let values = try? url.resourceValues(forKeys: keys) else {
+                    noteskip(path, "unable to read attributes")
                     continue
                 }
 
-                let values = try? url.resourceValues(forKeys: keys)
-                if values?.isSymbolicLink == true {
-                    if values?.isDirectory == true {
-                        en.skipDescendants()
+                if values.isSymbolicLink == true {
+                    if !followSymlinks { continue }
+                    var st = stat()
+                    guard stat(path, &st) == 0,
+                          (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else { continue }
+                    let canonical = realpathstring(path) ?? path
+                    if skipRoots.contains(canonical) || skipRoots.contains(path) { continue }
+                    let key = "\(st.st_dev):\(st.st_ino)"
+                    if !visited.insert(key).inserted { continue }
+                    stack.append(canonical)
+                    continue
+                }
+
+                if values.isDirectory == true {
+                    if skipRoots.contains(path) { continue }
+                    var st = stat()
+                    guard stat(path, &st) == 0 else {
+                        noteskip(path, "unable to stat directory")
+                        continue
                     }
-                    continue
-                }
-                if values?.isDirectory == true {
+                    let key = "\(st.st_dev):\(st.st_ino)"
+                    if !visited.insert(key).inserted { continue }
+                    stack.append(path)
                     continue
                 }
 
-                var size: Int64?
-                if values?.isRegularFile == true {
-                    if let fileSize = values?.fileSize {
-                        size = Int64(fileSize)
-                    }
-                } else if let attrs = try? fm.attributesOfItem(atPath: path),
-                          (attrs[.type] as? FileAttributeType) == .typeRegular,
-                          let number = attrs[.size] as? NSNumber {
-                    size = number.int64Value
-                }
-                guard let size else { continue }
-
+                guard values.isRegularFile == true else { continue }
+                let size = Int64(values.fileSize ?? 0)
                 scanned += 1
                 adddirtotals(path: path, size: size, root: normroot, dirtotals: &dirtotals)
                 if size >= minSize {
@@ -304,15 +402,21 @@ extension santanderfs {
                 if now - lastpublish >= 0.25 {
                     lastpublish = now
                     let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
-                    let dir = (path as NSString).deletingLastPathComponent
-                    progress(scanned, skipped, dir.isEmpty ? "/" : dir, sorted)
+                    let parent = (path as NSString).deletingLastPathComponent
+                    progress(scanned, skipped, parent.isEmpty ? "/" : parent, sorted)
                 }
             }
         }
 
         let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
         progress(scanned, skipped, normroot, sorted)
-        return santanderlargefilescan(files: sorted, scanned: scanned, skipped: skipped)
+        return santanderlargefilescan(
+            files: sorted,
+            scanned: scanned,
+            skipped: skipped,
+            resolvedRoot: normroot,
+            skippedSamples: skippedSamples
+        )
     }
 
     private static func findlargefilesVFS(
@@ -320,36 +424,46 @@ extension santanderfs {
         minSize: Int64,
         includeHidden: Bool,
         kind: santanderLargeItemKind,
+        followSymlinks: Bool,
         isCancelled: () -> Bool,
         progress: (Int, Int, String, [santanderlargefile]) -> Void
     ) -> santanderlargefilescan {
         let mgr = laramgr.shared
-        let normroot = normalizelargescanroot(root)
+        let normroot = resolvelargescanroot(root)
         let skipRoots: Set<String> = ["/dev", "/proc", "/System/Volumes/VM"]
+        _ = followSymlinks
 
         var stack: [(path: String, depth: Int)] = [(normroot, 0)]
         var visited = Set<String>()
         var files: [santanderlargefile] = []
         var dirtotals: [String: Int64] = [:]
-        var scanned = 0
         var skipped = 0
+        var skippedSamples: [String] = []
+        var scanned = 0
         var lastpublish = 0.0
+
+        func noteskip(_ path: String, _ reason: String) {
+            skipped += 1
+            if skippedSamples.count < 20 {
+                skippedSamples.append("\(path) — \(reason)")
+            }
+        }
 
         while let entry = stack.popLast() {
             if isCancelled() { break }
             if entry.depth > 32 {
-                skipped += 1
+                noteskip(entry.path, "maximum depth reached")
                 continue
             }
             if skipRoots.contains(entry.path) {
-                skipped += 1
+                noteskip(entry.path, "skipped pseudo filesystem")
                 continue
             }
             if !visited.insert(entry.path).inserted {
                 continue
             }
             guard let entries = mgr.vfslistdir(path: entry.path) else {
-                skipped += 1
+                noteskip(entry.path, "unable to list directory")
                 continue
             }
 
@@ -366,7 +480,9 @@ extension santanderfs {
 
                 scanned += 1
                 let size = mgr.vfssize(path: full)
-                adddirtotals(path: full, size: size, root: normroot, dirtotals: &dirtotals)
+                if size > 0 {
+                    adddirtotals(path: full, size: size, root: normroot, dirtotals: &dirtotals)
+                }
                 if size >= minSize {
                     files.append(santanderlargefile(path: full, size: size))
                 }
@@ -383,7 +499,13 @@ extension santanderfs {
 
         let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
         progress(scanned, skipped, normroot, sorted)
-        return santanderlargefilescan(files: sorted, scanned: scanned, skipped: skipped)
+        return santanderlargefilescan(
+            files: sorted,
+            scanned: scanned,
+            skipped: skipped,
+            resolvedRoot: normroot,
+            skippedSamples: skippedSamples
+        )
     }
 }
 
@@ -399,7 +521,9 @@ struct santanderlargefilesview: View {
     @State private var scope: santanderLargeFileScope = .folder
     @State private var kind: santanderLargeItemKind = .both
     @State private var threshold: santanderLargeFileThreshold = .mb100
-    @State private var includeHidden = false
+    @State private var includeHidden = true
+    @State private var followSymlinks = true
+    @State private var customPath = "/var"
 
     @State private var selecting = false
     @State private var selectedPaths = Set<String>()
@@ -408,7 +532,24 @@ struct santanderlargefilesview: View {
     @State private var msg: santandermsg?
 
     private var scanRoot: String {
-        scope == .folder ? rootPath : "/"
+        switch scope {
+        case .folder:
+            return rootPath
+        case .root:
+            return "/"
+        case .varAlias:
+            return "/var"
+        case .privateVar:
+            return "/private/var"
+        case .mobile:
+            return "/private/var/mobile"
+        case .media:
+            return "/private/var/mobile/Media"
+        case .dataVolume:
+            return "/System/Volumes/Data"
+        case .custom:
+            return customPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private var selectedFiles: [santanderlargefile] {
@@ -425,6 +566,15 @@ struct santanderlargefilesview: View {
                         }
                     }
 
+                    if scope == .custom {
+                        TextField("/path/to/scan", text: $customPath)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .onSubmit {
+                                beginScan()
+                            }
+                    }
+
                     Picker("Show", selection: $kind) {
                         ForEach(santanderLargeItemKind.allCases) { option in
                             Text(option.rawValue).tag(option)
@@ -439,22 +589,31 @@ struct santanderlargefilesview: View {
 
                     Toggle("Include Hidden Files", isOn: $includeHidden)
 
-                    Text(scanRoot)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Toggle("Follow Directory Symlinks", isOn: $followSymlinks)
+                        .disabled(!readsbx)
+
+                    if scope != .custom {
+                        Text(scanRoot)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 } header: {
                     Text("Scan")
                 } footer: {
-                    if kind != .files || !readsbx {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if kind != .files {
-                                Text("Folder sizes are the sum of scanned file sizes inside them.")
-                            }
-                            if !readsbx {
-                                Text("VFS scans only see entries already present in the namecache, so some folders may be missing or incomplete.")
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        if scope == .custom {
+                            Text("Enter an absolute path, then tap Scan.")
+                        }
+                        if kind != .files {
+                            Text("Folder sizes are the sum of scanned file sizes inside them.")
+                        }
+                        if readsbx {
+                            Text("Symlinked directories and duplicate mount aliases are followed once per underlying directory.")
+                        }
+                        if !readsbx {
+                            Text("VFS scans only see entries already present in the namecache, so some folders may be missing or incomplete.")
                         }
                     }
                 }
@@ -494,6 +653,24 @@ struct santanderlargefilesview: View {
                                 beginScan()
                             }
                             .buttonStyle(.bordered)
+                        }
+                    }
+
+                    if !model.scanning && model.scanned > 0 {
+                        Menu {
+                            Button {
+                                shareReport()
+                            } label: {
+                                Label("Share Report", systemImage: "square.and.arrow.up")
+                            }
+
+                            Button {
+                                copyReport()
+                            } label: {
+                                Label("Copy Report", systemImage: "doc.on.doc")
+                            }
+                        } label: {
+                            Label("Create Storage Report", systemImage: "doc.text")
                         }
                     }
                 }
@@ -615,7 +792,9 @@ struct santanderlargefilesview: View {
                 beginScan()
             }
             .onChange(of: scope) { _ in
-                beginScan()
+                if scope != .custom {
+                    beginScan()
+                }
             }
             .onChange(of: kind) { _ in
                 beginScan()
@@ -625,6 +804,11 @@ struct santanderlargefilesview: View {
             }
             .onChange(of: includeHidden) { _ in
                 beginScan()
+            }
+            .onChange(of: followSymlinks) { _ in
+                if scope != .custom {
+                    beginScan()
+                }
             }
             .alert(item: $msg) { msg in
                 Alert(title: Text(msg.title), message: Text(msg.text), dismissButton: .default(Text("OK")))
@@ -666,15 +850,181 @@ struct santanderlargefilesview: View {
         return parts.joined(separator: " · ")
     }
 
+    private func formatbytes(_ bytes: Int64) -> String {
+        let pretty = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "\(pretty) (\(bytes) bytes)"
+    }
+
+    private func sysctlstring(_ name: String) -> String {
+        var size = 0
+        if sysctlbyname(name, nil, &size, nil, 0) != 0 || size <= 0 {
+            return ""
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        if sysctlbyname(name, &buffer, &size, nil, 0) != 0 {
+            return ""
+        }
+        return String(cString: buffer)
+    }
+
+    private func filesystemlines() -> [String] {
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeIsRootFileSystemKey
+        ]
+        var paths = [
+            "/",
+            "/private/var",
+            "/private/var/mobile",
+            "/private/var/mobile/Media",
+            "/System/Volumes/Data",
+            "/System/Volumes/Preboot",
+            "/System/Volumes/Update"
+        ]
+        if let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: []) {
+            for url in mounted where !paths.contains(url.path) {
+                paths.append(url.path)
+            }
+        }
+
+        var lines: [String] = []
+        var seen = Set<String>()
+        for path in paths {
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            guard let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: keys) else {
+                lines.append("  \(path): attributes unavailable")
+                continue
+            }
+            let total = Int64(values.volumeTotalCapacity ?? 0)
+            let free = Int64(values.volumeAvailableCapacity ?? 0)
+            var parts = ["total=\(formatbytes(total))", "available=\(formatbytes(free))"]
+            if let important = values.volumeAvailableCapacityForImportantUsage {
+                parts.append("availableForImportantUsage=\(formatbytes(important))")
+            }
+            let name = values.volumeName ?? ""
+            let isroot = values.volumeIsRootFileSystem == true ? " root" : ""
+            let line = "  \(path) [\(name)\(isroot)] — \(parts.joined(separator: ", "))"
+            if seen.insert(line).inserted {
+                lines.append(line)
+            }
+        }
+        return lines.isEmpty ? ["  (volume information unavailable)"] : lines
+    }
+
+    private func makereport() -> String {
+        let iso = ISO8601DateFormatter()
+        let started = model.scanStartedAt.map { iso.string(from: $0) } ?? "unknown"
+        let finished = model.scanFinishedAt.map { iso.string(from: $0) } ?? "unknown"
+        let appversion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let appbuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        let device = devicemachine()
+        let osversion = sysctlstring("kern.osproductversion")
+        let osbuild = sysctlstring("kern.osversion")
+        let runtimeos = ProcessInfo.processInfo.operatingSystemVersionString
+        let minlabel = ByteCountFormatter.string(fromByteCount: model.scanMinSize, countStyle: .file)
+
+        var lines: [String] = []
+        lines.append("LARA Storage Report v1")
+        lines.append("Generated: \(iso.string(from: Date()))")
+        lines.append("Device: \(device)")
+        lines.append("OS: \(osversion.isEmpty ? runtimeos : osversion) (\(osbuild.isEmpty ? "build unknown" : osbuild))")
+        lines.append("Runtime OS string: \(runtimeos)")
+        lines.append("App: \(appversion) (\(appbuild))")
+        lines.append("")
+        lines.append("Scan")
+        lines.append("----")
+        lines.append("Mode: \(model.scanMode)")
+        lines.append("Requested path: \(model.requestedRoot)")
+        lines.append("Resolved path: \(model.resolvedRoot)")
+        lines.append("Recursive: yes")
+        lines.append("Follow directory symlinks: \(model.scanFollowSymlinks ? "yes" : "no")")
+        lines.append("Include hidden: \(model.scanIncludeHidden ? "yes" : "no")")
+        lines.append("Item kinds: \(model.scanKind.rawValue)")
+        lines.append("Minimum size: \(minlabel) (\(model.scanMinSize) bytes)")
+        lines.append("Started: \(started)")
+        lines.append("Finished: \(finished)")
+        lines.append("Files scanned: \(model.scanned)")
+        lines.append("Skipped/inaccessible: \(model.skipped)")
+        lines.append("Results: \(model.results.count) items, \(formatbytes(model.totalBytes))")
+        lines.append("")
+        lines.append("Filesystems")
+        lines.append("-----------")
+        lines.append(contentsOf: filesystemlines())
+        lines.append("")
+        lines.append("Items (sorted by size, largest first)")
+        lines.append("--------------------------------------")
+        let maxitems = 1000
+        if model.results.isEmpty {
+            lines.append("(none)")
+        } else {
+            for (index, item) in model.results.prefix(maxitems).enumerated() {
+                let kindlabel = item.isdir ? "Folder" : "File"
+                lines.append("\(index + 1). [\(kindlabel)] \(formatbytes(item.size))")
+                lines.append("   \(item.path)")
+            }
+            if model.results.count > maxitems {
+                lines.append("")
+                lines.append("(\(model.results.count - maxitems) additional items omitted)")
+            }
+        }
+        if !model.skippedSamples.isEmpty {
+            lines.append("")
+            lines.append("Skipped / inaccessible paths (sample)")
+            lines.append("-------------------------------------")
+            for sample in model.skippedSamples {
+                lines.append("  \(sample)")
+            }
+        }
+        lines.append("")
+        lines.append("End of report")
+        return lines.joined(separator: "\n")
+    }
+
+    @MainActor
+    private func shareReport() {
+        let text = makereport()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let filename = "lara-storage-report-\(formatter.string(from: Date())).txt"
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(filename)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            presentShareSheet(with: url)
+        } catch {
+            msg = santandermsg(title: "Report Failed", text: error.localizedDescription)
+        }
+    }
+
+    @MainActor
+    private func copyReport() {
+        UIPasteboard.general.string = makereport()
+        msg = santandermsg(title: "Report Copied", text: "Storage report copied to the clipboard.")
+    }
+
     private func beginScan() {
+        let root = scanRoot
+        guard !root.isEmpty, root.hasPrefix("/") else {
+            msg = santandermsg(title: "Invalid Path", text: "Enter an absolute path starting with /.")
+            return
+        }
+        if readsbx && !FileManager.default.fileExists(atPath: root) {
+            msg = santandermsg(title: "Path Not Found", text: "\(root) does not exist or is not accessible.")
+            return
+        }
+
         selecting = false
         selectedPaths.removeAll()
         model.scan(
-            root: scanRoot,
+            root: root,
             minSize: threshold.rawValue,
             includeHidden: includeHidden,
             readsbx: readsbx,
-            kind: kind
+            kind: kind,
+            followSymlinks: followSymlinks
         )
     }
 
