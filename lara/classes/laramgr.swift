@@ -515,8 +515,445 @@ final class laramgr: ObservableObject {
         guard addr != 0 else {
             return nil
         }
+
         return addr
     }
 
-    // Remaining methods omitted for brevity in this push; full file restored below
+    func sbxgettokenstring(pid: Int32) -> String? {
+        guard let cstr = sbx_copytoken(pid) else {
+            return nil
+        }
+        defer { sbx_freestr(cstr) }
+        return String(cString: cstr)
+    }
+
+    func sbxissuetoken(extClass: String, path: String) -> String? {
+        guard let cstr = sbx_issue_token(extClass, path) else {
+            return nil
+        }
+        defer { sbx_freestr(cstr) }
+        return String(cString: cstr)
+    }
+    
+    func sbxelevate() {
+        DispatchQueue.main.async {
+            sbx_elevate();
+        }
+    }
+    
+    func isapfs(_ path: String) -> Bool {
+        var s = statfs()
+        guard path.withCString({ statfs($0, &s) }) == 0 else {
+            return false
+        }
+        
+        let fstypename = s.f_fstypename
+        return withUnsafePointer(to: fstypename) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: fstypename)) {
+                String(cString: $0) == "apfs"
+            }
+        }
+    }
+
+    // inspired by nugget from leminlimez
+    func PPHelper() -> Bool {
+        do {
+            let fm = FileManager.default
+            let dataFolder = "/private/var/mobile/Containers/Data/Application"
+            let bundleFolder = "/private/var/containers/Bundle/Application"
+            var bundleIDs = ["com.apple.PosterBoard"]
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                bundleIDs.append("com.apple.CarPlayWallpaper")
+            }
+            guard let appList = getAppList() else { return false}
+            var hashes: [String:String] = [:]
+            for bundleID in bundleIDs {
+                if let appInfo = appList[bundleID] {
+                    hashes[bundleID] = appInfo.dataFolder
+                } else {
+                    // this shouldn't happen
+                    logmsg("Could not find app with bundle ID \(bundleID).")
+                    return false
+                }
+            }
+            var PPbundleID = "com.leemin.Pocket-Poster"
+            for (bundleID, info) in appList {
+                if info.executable == "Pocket Poster" {
+                    PPbundleID = bundleID
+                    break
+                } else if info.executable == "LiveContainer" {
+                    PPbundleID = bundleID
+                }
+            }
+            if let PPHash = appList[PPbundleID]?.dataFolder {
+                for bundleID in hashes.keys {
+                    let fileName = "Nugget" + bundleID.replacingOccurrences(of: "com.apple.", with: "") + "Hash"
+                    let content = hashes[bundleID]!
+                    let filePath = dataFolder + "/" + PPHash + "/Documents/" + fileName
+                    try content.write(to: URL(fileURLWithPath: filePath), atomically: true, encoding: .utf8)
+                    logmsg("Wrote hash \(content) to \(filePath)")
+                }
+                return true
+            } else {
+                logmsg("Please install Pocket Poster before using Pocket Poster Helper. If you do have Pocket Poster installed, make sure you did not modify the bundle ID. If you installed Pocket Poster inside of LiveContainer, make sure you also did not modify the bundle ID of LiveContainer.")
+                return false
+            }
+        } catch {
+            logmsg("Error with Pocket Poster Helper: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func getAppList() -> [String:AppInfo]? {
+        let fm = FileManager.default
+        let dataFolder = "/private/var/mobile/Containers/Data/Application"
+        let bundleFolder = "/private/var/containers/Bundle/Application"
+        var appList: [String:AppInfo] = [:]
+        do {
+            let appData = try fm.contentsOfDirectory(atPath: dataFolder)
+            for app in appData {
+                if let plist = NSDictionary(contentsOf: URL(fileURLWithPath: dataFolder + "/" + app + "/.com.apple.mobile_container_manager.metadata.plist")),
+                    let bundleID = plist["MCMMetadataIdentifier"] as? String {
+                    appList[bundleID] = AppInfo(executable: "", displayName: "", bundleName: "", dataFolder: app, bundleFolder: "")
+                }
+            }
+
+            let appBundles = try fm.contentsOfDirectory(atPath: bundleFolder)
+            for app in appBundles {
+                let appPath = bundleFolder + "/" + app
+                let contents = try fm.contentsOfDirectory(atPath: appPath)
+                for item in contents {
+                    if item.hasSuffix(".app") {
+                        if let plist = NSDictionary(contentsOf: URL(fileURLWithPath: appPath + "/" + item + "/Info.plist")),
+                            let bundleID = plist["CFBundleIdentifier"] as? String {
+                            let executable = plist["CFBundleExecutable"] as? String ?? ""
+                            let displayName = plist["CFBundleDisplayName"] as? String ?? ""
+                            let bundleName = plist["CFBundleName"] as? String ?? ""
+                            let dataFolderID = appList[bundleID]?.dataFolder ?? ""
+                            let appInfo = AppInfo(executable: executable, displayName: displayName, bundleName: bundleName, dataFolder: dataFolderID, bundleFolder: app)
+                            appList[bundleID] = appInfo
+                        }
+                        break
+                    }
+                }
+
+            }
+        } catch {
+            logmsg("Error getting app list: \(error.localizedDescription)")
+            return nil
+        }
+        return appList
+    }
+    
+    func setplistvalue(path: String, key: (key: String, value: Any?), force: Bool = false) -> (ok: Bool, message: String) {
+        do {
+            let fm = FileManager.default
+            var dict = NSMutableDictionary()
+            if !fm.fileExists(atPath: path) {
+                if !force { return (false, "file at \(path) does not exist or couldn't be found") }
+            } else {
+                dict = try loadMutablePropertyListDictionary(from: URL(fileURLWithPath: path))
+            }
+            if let value = key.value {
+                dict[key.key] = value
+            } else {
+                dict.removeObject(forKey: key.key)
+            }
+            let data = try PropertyListSerialization.data(
+                fromPropertyList: dict,
+                format: .binary,
+                options: 0
+            )
+            let result = self.lara_overwritefile(
+                target: path,
+                data: data
+            )
+            if result.ok {
+                return (true, "overwrote plist at path \(path)")
+            } else {
+                return(false, "overwrite failed: \(result.message)")
+            }
+        } catch {
+            return (false, "an error occurred: \(error)")
+        }
+    }
+
+    func getplistvalue(path: String, key: String) -> (ok: Bool, message: String, value: Any?) {
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: path) {
+                let dict = try loadMutablePropertyListDictionary(from: URL(fileURLWithPath: path))
+                if let value = dict[key] {
+                    return (true, "success", value)
+                } else {
+                    return (false, "key \(key) not found", nil)
+                }
+            } else {
+                return (false, "file at \(path) does not exist or couldn't be found", nil)
+            }
+        } catch {
+            return (false, "an error occurred: \(error)", nil)
+        }
+    }
+
+    @discardableResult
+    func apfsown(path: String, uid: UInt32, gid: UInt32) -> Bool {
+        if !isapfs(path) {
+            print("\(path) is apfs!")
+        }
+        
+        let result = path.withCString { cPath in
+            apfs_own(cPath, uid_t(uid), gid_t(gid))
+        }
+        
+        if result != 0 {
+            print("failed to chown \(path)")
+            return false
+        }
+        
+        print("changed owner of \(path) to \(uid):\(gid)!")
+        return true
+    }
+    
+    #if !DISABLE_REMOTECALL
+    func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        guard dsready, !rcready, !rcrunning, !lifecycleTeardownInFlight else {
+            completion?(false)
+            return
+        }
+        
+        rcrunning = true
+        rcLastError = nil
+        logmsg("initializing remote call on \(process)...")
+        laraDiskDiag.log("rcinit \(process) start")
+        
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
+            
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    proc?.destroy()
+                    completion?(false)
+                    return
+                }
+                if self.lifecycleTeardownInFlight || !self.sceneIsActive {
+                    self.rcrunning = false
+                    laraDiskDiag.log("rcinit \(process) cancelled")
+                    if let proc {
+                        self.cleanupQueue.async { proc.destroy() }
+                    }
+                    DispatchQueue.main.async { completion?(false) }
+                    return
+                }
+                self.sbProc = proc
+                let success = proc != nil
+                laraDiskDiag.log("rcinit \(process) end ok=\(success)")
+                if success, let proc {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        Thread.sleep(forTimeInterval: 3.0)
+                        let result = laraANECacheCleaner.wipeAll(reason: "rcinit")
+                        let mb = ByteCountFormatter.string(
+                            fromByteCount: result.bytes, countStyle: .file)
+                        let err = result.errors.isEmpty ? "" :
+                            " errors=\(result.errors.joined(separator: " | "))"
+                        let notes = result.notes.isEmpty ? "" :
+                            " notes=\(result.notes.joined(separator: " | "))"
+                        DispatchQueue.main.async {
+                            self?.logmsg("(disk) ane-cache rcinit wipeAll: removed=\(result.removed) freed=\(mb)\(err)\(notes)")
+                            laraDiskDiag.log("ane-cache rcinit wipeAll")
+                        }
+                    }
+                    self.logmsg("remote call initialized on \(process)")
+                    self.rcLastError = nil
+                    // Bind the shared Cyanide Home/Tweak Loader session and
+                    // reopen the whole-operation admission gate.
+                    cy_resume_external_proc()
+                    ch_remote_set_session(proc)
+                    self.rcrunning = false
+                    self.rcready = true
+                } else {
+                    let error = RemoteCall.lastInitError()
+                    self.rcLastError = error
+                    if let error, !error.isEmpty {
+                        self.logmsg("remote call init failed on \(process): \(error)")
+                    } else {
+                        self.logmsg("remote call init failed on \(process)")
+                    }
+                    self.rcrunning = false
+                }
+                completion?(success)
+            }
+        }
+    }
+    
+    func rcinitDaemon(serviceName: String, framework: String? = nil, process: String, migbypass: Bool = false, completion: ((RemoteCall?) -> Void)? = nil) {
+        guard dsready, let sbProc else {
+            completion?(nil)
+            return
+        }
+        
+        rcrunning = true
+        logmsg("initializing remote call on \(process)...")
+        
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if process.withCString({ proc_find_by_name($0) == 0 }) {
+                wake_up_daemon(sbProc, serviceName, framework)
+                sleep(1) // give the daemon some time to start up
+            }
+            
+            let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
+            completion?(proc)
+            
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let success = proc != nil
+                if success {
+                    self.logmsg("remote call initialized on \(process)")
+                    self.rcrunning = false
+                } else {
+                    let error = RemoteCall.lastInitError()
+                    if let error, !error.isEmpty {
+                        self.logmsg("remote call init failed on \(process): \(error)")
+                    } else {
+                        self.logmsg("remote call init failed on \(process)")
+                    }
+                    self.rcrunning = false
+                }
+            }
+        }
+    }
+    
+    func rcdestroy(completion: (() -> Void)? = nil) {
+        guard rcready || sbProc != nil || ytProc != nil else {
+            completion?()
+            return
+        }
+        
+        logmsg("destroying remote call session...")
+        if lifecycleTeardownInFlight {
+            completion?()
+            return
+        }
+        lifecycleTeardownInFlight = true
+        ch_remote_begin_drain()
+        rcready = false
+        let proc = sbProc
+        let yt = ytProc
+        sbProc = nil
+        ytProc = nil
+        
+        cleanupQueue.async { [weak self] in
+            // Let an in-flight Tweak Loader/Home operation finish using the
+            // live session before the thread state and exception ports go.
+            ch_remote_wait_drain()
+            let preserveTheme = (proc != nil && !proc!.isBroken && proc!.isTargetAlive)
+            cy_clear_external_proc_preserving_theme(preserveTheme)
+            proc?.destroy()
+            yt?.destroy()
+            
+            DispatchQueue.main.async {
+                guard let self else {
+                    completion?()
+                    return
+                }
+                self.lifecycleTeardownInFlight = false
+                self.logmsg("remote call session destroyed")
+                completion?()
+                if self.autoReinitAfterBackground && self.sceneIsActive &&
+                    self.dsready && !self.rcready && !self.rcrunning {
+                    self.autoReinitAfterBackground = false
+                    self.logmsg("reinitializing RemoteCall after foreground")
+                    self.rcinit(process: "SpringBoard", migbypass: false)
+                }
+            }
+        }
+    }
+
+    func handleBackgrounded(completion: (() -> Void)? = nil) {
+        sceneIsActive = false
+        if rcready || sbProc != nil || ytProc != nil {
+            autoReinitAfterBackground = rcready || sbProc != nil
+            rcdestroy(completion: completion)
+        } else {
+            completion?()
+        }
+    }
+
+    func handleSceneBecameActive() {
+        sceneIsActive = true
+        if lifecycleTeardownInFlight {
+            // rcdestroy completion will start the auto-reinit once cleanup is done.
+            return
+        }
+        if autoReinitAfterBackground && dsready && !rcready && !rcrunning {
+            autoReinitAfterBackground = false
+            logmsg("reinitializing RemoteCall after foreground")
+            rcinit(process: "SpringBoard", migbypass: false)
+        } else if rcready {
+            autoReinitAfterBackground = false
+        }
+    }
+
+    func stashKRWToLaunchd(completion: ((Bool) -> Void)? = nil) {
+        guard dsready, !rcrunning else {
+            completion?(false)
+            return
+        }
+        if ds_is_terminus_active() {
+            rcLastError = "Stashing KRW to launchd is a DarkSword socket feature and is not available with the Terminus backend."
+            logmsg("(persist) \(rcLastError ?? "")")
+            completion?(false)
+            return
+        }
+
+        rcrunning = true
+        rcLastError = nil
+        logmsg("(persist) manually transferring KRW primitives to launchd...")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let success = transfer_krw_to_launchd()
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.rcrunning = false
+                if success {
+                    self.rcLastError = nil
+                    self.logmsg("(persist) manual KRW transfer to launchd succeeded")
+                } else {
+                    let error = RemoteCall.lastInitError()
+                    self.rcLastError = error
+                    if let error, !error.isEmpty {
+                        self.logmsg("(persist) manual KRW transfer to launchd failed: \(error)")
+                    } else {
+                        self.logmsg("(persist) manual KRW transfer to launchd failed")
+                    }
+                }
+                completion?(success)
+            }
+        }
+    }
+    
+    //  params:
+    //  - name: function to call
+    //  - args: up to 8 args in registers (x0-x7) and extra args passed to stack pointer
+    //  - timeout: timeout in ms
+    //  ret: return value from rc
+    func rccall(name: String, args: [UInt64] = [], timeout: Int32 = 100) -> UInt64 {
+        guard rcready else { return 0 }
+        let RTLD_DEFAULT = UnsafeMutableRawPointer(bitPattern: -2)
+        let ptr = dlsym(RTLD_DEFAULT, name)
+        var argsCopy = args
+        return name.withCString { (cName: UnsafePointer<CChar>) -> UInt64 in
+            UInt64(argsCopy.withUnsafeMutableBufferPointer { buffer in
+                sbProc?.doStable(
+                    withTimeout: timeout,
+                    functionName: UnsafeMutablePointer(mutating: cName),
+                    functionPointer: ptr,
+                    args: buffer.baseAddress,
+                    argCount: UInt(args.count)
+                ) ?? 0
+            })
+        }
+    }
+    #endif
 }
