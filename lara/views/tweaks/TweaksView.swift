@@ -48,18 +48,6 @@ struct TweaksView: View {
                         }
                     }
                     Section {
-                        NavigationLink {
-                            DarkBoardExploreView(previewOnly: true)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("DarkBoard").font(.headline)
-                                    Text("Browse icon theme previews").font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            } icon: {
-                                Image(systemName: "square.grid.2x2")
-                            }
-                        }
                         NavigationLink("Appearance previews") { AppearanceWorkbench() }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
@@ -225,6 +213,10 @@ struct TweaksView: View {
                         .disabled(!mgr.vfsready)
                     NavigationLink("OTA Updates", destination: OTAView(mgr: mgr))
                     NavigationLink("Screen Time", destination: ScreenTimeView(mgr: mgr))
+                }
+                
+                Section(header: HeaderLabel(text: "Broken", icon: "exclamationmark.triangle.fill")) {
+                    NavigationLink("DarkBoard", destination: DarkBoardExploreView(previewOnly: true))
                 }
                 
                 NavigationLink("Extra Tools", destination: ToolsView())
