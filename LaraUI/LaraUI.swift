@@ -299,9 +299,31 @@ public class Alertinator {
 
 public class laramgr: ObservableObject {
     public static let shared = laramgr()
+
+    // Status flags used by many views
+    public var dsready = false
+    public var vfsready = false
+    public var sbxready = false
+    public var rcready = false
+    public var rcrunning = false
+    public var eu = false
+    public var sbProc: Any? = nil
+    public var eligibilitystate: [String: Any] = [:]
+
     public func respring() {}
-    public func lara_overwritefile(target: String, data: Data) -> (ok: Bool, error: String?) {
+    public func logmsg(_ msg: String) { print(msg) }
+
+    public func lara_overwritefile(target: String, data: Data) -> (ok: Bool, error: String?, message: String?) {
+        return (false, "Not implemented in UI build", "Not implemented in UI build")
+    }
+
+    public func vfsoverwritefromlocalpath(_ src: String, _ dst: String) -> (ok: Bool, error: String?) {
         return (false, "Not implemented in UI build")
     }
-    public func logmsg(_ msg: String) { print(msg) }
+
+    public func setplistvalue(_ path: String, _ key: String, _ value: Any) -> Bool {
+        return false
+    }
+
+    public func rcinitDaemon() {}
 }
