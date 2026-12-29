@@ -1458,18 +1458,11 @@ static bool gl_build_group(uint64_t groups,
                            bool isDock,
                            bool useIOS26Path)
 {
-    if (useIOS26Path) {
-        return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
-    }
-    // Off-screen pages cannot produce snapshot views until they are on screen;
-    // move/configure their real icon views inside an overlay that scrolls with
-    // the page instead.
-    if (!gl_view_has_visible_window_rect(listView)) {
-        ch_logf("[GRAVITY] Off-screen page: using live-icon placement\n");
-        return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
-    }
-    if (gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock)) return true;
-    ch_logf("[GRAVITY] Snapshot capture failed; trying live-icon fallback...\n");
+    (void)useIOS26Path;
+    // Always place the real icon views inside a per-page overlay hosted by the
+    // page's superview. Window-hosted snapshot overlays stayed on screen when
+    // swiping (so page 1 icons appeared on page 2), and off-screen snapshots
+    // could be blank because those views had never been rendered.
     return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
 }
 

@@ -813,10 +813,34 @@ int ch_list_view_icon_views(uint64_t listView, uint64_t *out, int cap, bool buil
         }
     }
     if (buildMissing) {
-        ch_logf("[PAGES] listView=0x%llx modelIcons=%llu iconViews=%d (had %d)\n",
+        int loaded = 0;
+        for (int i = 0; i < found; i++) {
+            uint64_t view = out[i];
+            uint64_t imageView = r_msg2_main(view, "_iconImageView", 0, 0, 0, 0);
+            if (!r_is_objc_ptr(imageView)) continue;
+            uint64_t displayed = r_msg2_main(imageView, "displayedImage", 0, 0, 0, 0);
+            if (r_is_objc_ptr(displayed)) continue;
+            // Freshly materialised off-screen views have no rendered image yet;
+            // mark them visible and load from the cache so they are not blank
+            // when the user swipes to their page.
+            if (r_responds_main(view, "setContentVisibility:"))
+                r_msg2_main(view, "setContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setContentVisibility:"))
+                r_msg2_main(imageView, "setContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setDelayedImageUpdateDueToContentVisibility:"))
+                r_msg2_main(imageView, "setDelayedImageUpdateDueToContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "updateImageAnimated:"))
+                r_msg2_main(imageView, "updateImageAnimated:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setNeedsLayout"))
+                r_msg2_main(imageView, "setNeedsLayout", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "layoutIfNeeded"))
+                r_msg2_main(imageView, "layoutIfNeeded", 0, 0, 0, 0);
+            loaded++;
+        }
+        ch_logf("[PAGES] listView=0x%llx modelIcons=%llu iconViews=%d (had %d, loaded=%d)\n",
                 (unsigned long long)listView,
                 (unsigned long long)modelIconCount,
-                found, before);
+                found, before, loaded);
     }
     if (r_is_objc_ptr(icons)) r_release(icons);
     #undef CH_ADD_VIEW
@@ -1568,9 +1592,33 @@ static int rc_apply_icon_info_to_page(uint64_t listView, RCResizeCtx *ctx,
             r_msg2_main_raw(imageView, "setIconImageInfo:",
                             &ctx->info, sizeof(ctx->info),
                             NULL, 0, NULL, 0, NULL, 0);
+            // The setter returns early when the stored info already matches,
+            // which leaves the old mask/image on screen until SpringBoard next
+            // rebuilds the view (e.g. after leaving the app switcher). Force
+            // the image/mask/layout refresh immediately instead.
+            if (r_responds_main(views[i], "setContentVisibility:"))
+                r_msg2_main(views[i], "setContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setContentVisibility:"))
+                r_msg2_main(imageView, "setContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setDelayedImageUpdateDueToContentVisibility:"))
+                r_msg2_main(imageView, "setDelayedImageUpdateDueToContentVisibility:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "iconImageInfoDidChange"))
+                r_msg2_main(imageView, "iconImageInfoDidChange", 0, 0, 0, 0);
             if (r_responds_main(imageView, "_updateForegroundViewMask"))
                 r_msg2_main(imageView, "_updateForegroundViewMask", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "updateImageAnimated:"))
+                r_msg2_main(imageView, "updateImageAnimated:", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "setNeedsLayout"))
+                r_msg2_main(imageView, "setNeedsLayout", 0, 0, 0, 0);
+            if (r_responds_main(imageView, "layoutIfNeeded"))
+                r_msg2_main(imageView, "layoutIfNeeded", 0, 0, 0, 0);
         }
+        if (r_responds_main(views[i], "_updateIconImageViewAnimated:"))
+            r_msg2_main(views[i], "_updateIconImageViewAnimated:", 0, 0, 0, 0);
+        if (r_responds_main(views[i], "setNeedsLayout"))
+            r_msg2_main(views[i], "setNeedsLayout", 0, 0, 0, 0);
+        if (r_responds_main(views[i], "layoutIfNeeded"))
+            r_msg2_main(views[i], "layoutIfNeeded", 0, 0, 0, 0);
         resizable++;
         if (r == RCResizeDone) resized++;
     }
@@ -1699,12 +1747,13 @@ static bool ds_layout26_apply_shared(uint64_t ctrl, uint64_t mgr, uint64_t dockL
     if (t[0].cfg && t[0].haveTarget) { homeInfo = t[0].target; haveHomeInfo = true; }
     if (t[2].cfg && t[2].haveTarget) { dockInfo = t[2].target; haveDockInfo = true; }
     bool preload = false;
-    if (anyChanged) {
-        preload = rc_read_icon_info(t[0].cfg, &homeInfo) &&
-                  ds_layout26_renew_icon_cache(mgr, &homeInfo);
+    if (t[0].cfg && rc_read_icon_info(t[0].cfg, &homeInfo)) {
         haveHomeInfo = true;
-        if (t[2].cfg && rc_read_icon_info(t[2].cfg, &dockInfo)) haveDockInfo = true;
+        // Returns false immediately when the cache already matches; renews
+        // when a previous layout mutation left the cache stale.
+        preload = ds_layout26_renew_icon_cache(mgr, &homeInfo);
     }
+    if (t[2].cfg && rc_read_icon_info(t[2].cfg, &dockInfo)) haveDockInfo = true;
     bool didRebuild = false;
     if (!anyChanged && !preload) {
         ch_logf("[LAYOUT26] shared layout already at requested values; refreshing live icon views\n");
