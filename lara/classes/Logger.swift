@@ -29,6 +29,8 @@ class Logger: ObservableObject {
     private var panding = ""
     private var ogstdout: Int32 = -1
     private var ogstderr: Int32 = -1
+    // Keep the descriptor valid for the entire write, including partial writes.
+    private let fileLock = NSLock()
     private var logfileurl: URL?
     private var logfilehandle: FileHandle?
     private let nobullshitkey = "loggernobullshit"
@@ -187,6 +189,8 @@ class Logger: ObservableObject {
             self.lastmessage = nil
             self.repeatCount = 0
         }
+        fileLock.lock()
+        defer { fileLock.unlock() }
         if let url = logfileurl {
             try? logfilehandle?.close()
             try? "".write(to: url, atomically: true, encoding: .utf8)
@@ -241,6 +245,8 @@ class Logger: ObservableObject {
         try? pipe.fileHandleForReading.close()
         stdoutpipe = nil
 
+        fileLock.lock()
+        defer { fileLock.unlock() }
         if let handle = logfilehandle {
             try? handle.synchronize()
             try? handle.close()
@@ -304,7 +310,7 @@ class Logger: ObservableObject {
     }
 
     private func setuplogfile() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let url = docs.appendingPathComponent("lara.log")
         logfileurl = url
         
@@ -336,6 +342,8 @@ class Logger: ObservableObject {
     }
 
     private func reopenlogfileondemand() {
+        fileLock.lock()
+        defer { fileLock.unlock() }
         if logfilehandle != nil { return }
         guard let url = logfileurl else { return }
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -352,17 +360,20 @@ class Logger: ObservableObject {
     }
 
     private func appendtofile(_ lines: [String]) {
-        guard let handle = logfilehandle else { return }
         let filtered = lines.filter { !shouldignore($0) }
         guard !filtered.isEmpty else { return }
         let text = filtered.joined(separator: "\n") + "\n"
         if let data = text.data(using: .utf8) {
+            fileLock.lock()
+            defer { fileLock.unlock() }
+            guard let handle = logfilehandle else { return }
             let fd = handle.fileDescriptor
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 var off = 0
                 while off < raw.count {
                     let n = Darwin.write(fd, base.advanced(by: off), raw.count - off)
+                    if n < 0 && errno == EINTR { continue }
                     if n <= 0 { break }
                     off += n
                 }
