@@ -339,3 +339,13 @@ public class laramgr: ObservableObject {
 extension UIDevice {
     static func _hasHomeButton() -> Bool { false }
 }
+
+
+public class VarCleanBridge {
+    public static func loadRulesNamed(_ name: String, in bundle: Bundle, error: UnsafeMutablePointer<NSError?>?) -> [String: Any]? {
+        return nil
+    }
+    public static func probePathExists(_ path: String, isDirectory: UnsafeMutablePointer<ObjCBool>, isSymlink: UnsafeMutablePointer<ObjCBool>) -> Bool {
+        return false
+    }
+}
