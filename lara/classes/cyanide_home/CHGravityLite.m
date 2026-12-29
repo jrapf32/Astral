@@ -1393,13 +1393,17 @@ static bool gl_build_group_snapshot(uint64_t groups,
         return false;
     }
 
+    // Keep the physics behaviors staged until Lara backgrounds. Otherwise the
+    // whole simulation finishes behind Lara's window before the user reaches
+    // the Home Screen.
+    uint64_t pendingBehaviors = gl_new_remote("NSMutableArray");
     uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
     if (r_is_objc_ptr(collision)) {
         gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
         if (r_responds_main(collision, "setCollisionMode:")) {
             r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
         }
-        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, collision);
         gl_release(collision);
     }
 
@@ -1411,7 +1415,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_set_double(itemBehavior, "setResistance:", config.resistance);
         gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
         gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
-        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, itemBehavior);
         gl_release(itemBehavior);
     }
 
@@ -1419,7 +1423,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     if (r_is_objc_ptr(gravity)) {
         gl_set_double(gravity, "setAngle:", M_PI_2);
         gl_set_double(gravity, "setMagnitude:", config.magnitude);
-        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, gravity);
         int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
         if (n < 8) {
             s_gravity_ptrs[n] = gravity;
@@ -1431,6 +1435,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (r_is_objc_ptr(group)) {
         gl_dict_set(group, "animator", animator);
+        gl_dict_set(group, "pendingBehaviors", pendingBehaviors);
         gl_dict_set(group, "snapshots", snapshots);
         gl_dict_set(group, "liveItems", liveItems);
         gl_dict_set(group, "liveParents", liveParents);
@@ -1450,6 +1455,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
+        if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
 
@@ -1467,6 +1473,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     gl_release(liveItems);
     gl_release(liveParents);
     gl_release(liveFrames);
+    if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }
 
@@ -1767,6 +1774,44 @@ bool ch_gravity_stop(void)
     bool ok = gl_gravity_stop_inner();
     r_settle_set_mode(oldMode);
     return ok;
+}
+
+// Called while Lara is moving to the background, before RemoteCall/KRW are
+// torn down. Releases the staged physics behaviors so the icons are seen
+// falling and colliding as the Home Screen becomes visible.
+bool ch_gravity_start_pending(void)
+{
+    uint64_t ctrl = gl_icon_controller();
+    uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
+    if (!r_is_objc_ptr(state)) return false;
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count > 64) count = 64;
+    int started = 0;
+    uint32_t oldSettle = r_settle_us(0);
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        if (!r_is_objc_ptr(group)) continue;
+        if (r_is_objc_ptr(gl_dict_get(group, "started"))) continue;
+        uint64_t animator = gl_dict_get(group, "animator");
+        uint64_t behaviors = gl_dict_get(group, "pendingBehaviors");
+        if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(behaviors)) continue;
+        uint64_t n = gl_array_count(behaviors);
+        if (n > 16) n = 16;
+        for (uint64_t j = 0; j < n; j++) {
+            uint64_t behavior = gl_array_object(behaviors, j);
+            if (r_is_objc_ptr(behavior))
+                r_msg2_main(animator, "addBehavior:", behavior, 0, 0, 0);
+        }
+        gl_dict_set(group, "started", animator);
+        started++;
+    }
+    r_settle_us(oldSettle);
+    if (started > 0) {
+        s_gravity_animation_active = true;
+        ch_logf("[GRAVITY] Physics released on background for %d page(s)\n", started);
+    }
+    return started > 0;
 }
 
 static bool gl_gravity_apply_inner(CHGravityConfig config)

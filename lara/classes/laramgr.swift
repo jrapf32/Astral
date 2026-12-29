@@ -959,6 +959,12 @@ final class laramgr: ObservableObject {
             completion?()
             return
         }
+        // Release any staged Gravity physics now, while RemoteCall is still
+        // alive, so the drop is visible on the Home Screen instead of running
+        // behind Lara's foreground window.
+        if rcready {
+            _ = ch_gravity_start_pending()
+        }
 
         let finishBackground = { [weak self] in
             guard let self else {
