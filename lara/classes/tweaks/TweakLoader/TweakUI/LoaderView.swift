@@ -17,6 +17,8 @@ private enum Sheet: Identifiable {
     @State private var error: String?
     @State private var notice: String?
     @State private var busy = false
+    @State private var libraryQuery = ""
+    @AppStorage("lara.library.changedOnly") private var changedOnly = false
     @State private var themes = false
     @State private var expanded = false
     @State private var opened: String?
@@ -308,7 +310,27 @@ private enum Sheet: Identifiable {
                         SnowBoardPanel(config: config, change: edit, choose: choose, export: export, browse: { sheet = .icons })
                     } else {
                         Section {
-                            ForEach(config.library.entries) { entry in
+                            HStack {
+                                TextField("Search by name", text: $libraryQuery)
+                                    .autocorrectionDisabled()
+                                Button("Reset filters") {
+                                    libraryQuery = ""
+                                    changedOnly = false
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(!changedOnly && libraryQuery.isEmpty)
+                            }
+                            Toggle("Unsaved changes only", isOn: $changedOnly)
+                            let saved = savedConfig.library.entries
+                            let query = libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let visible = config.library.entries.filter { item in
+                                let matches = query.isEmpty || item.recipe.name.localizedCaseInsensitiveContains(query)
+                                return matches && (!changedOnly || saved.first(where: { $0.id == item.id }) != item)
+                            }
+                            if visible.isEmpty {
+                                Text("No matching tweaks").foregroundStyle(.secondary)
+                            }
+                            ForEach(visible) { entry in
                                 let savedEntry = savedConfig.library.entries.first { $0.id == entry.id }
                                 let isDraftChanged = savedEntry != entry
                                 TweakRow(

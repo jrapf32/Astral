@@ -8,6 +8,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import ImageIO
 import UniformTypeIdentifiers
 import Compression
 import Combine
@@ -126,6 +127,7 @@ struct PasscodeView: View {
     
     @State private var selectedKeys: [String: Data] = [:]
     @State private var showImagePicker: String?
+    @State private var confirmClear = false
     @State private var showFilePicker = false
     @State private var processing = false
     @State private var statusMessage: String = ""
@@ -202,6 +204,14 @@ struct PasscodeView: View {
                                let key = passcodeKeyMap[keyId] {
 
                                 PasscodeKeyButton(key: key, imageData: selectedKeys[key.id], onSelect: { showImagePicker = key.id })
+                                    .disabled(processing || passcodeThemeManager.isApplying)
+                                    .contextMenu {
+                                        if selectedKeys[key.id] != nil {
+                                            Button("Remove preview image", role: .destructive) {
+                                                selectedKeys[key.id] = nil
+                                            }
+                                        }
+                                    }
                             } else {
                                 Color.clear
                                     .aspectRatio(1, contentMode: .fit)
@@ -218,15 +228,16 @@ struct PasscodeView: View {
                     .disabled(selectedKeys.isEmpty || processing || passcodeThemeManager.isApplying)
                     if !statusMessage.isEmpty {
                         Text(statusMessage)
-                            .foregroundColor(statusMessage.contains("Error") ? .red : .green)
+                            .foregroundColor(statusMessage.localizedCaseInsensitiveContains("error") || statusMessage.localizedCaseInsensitiveContains("failed") ? .red : .primary)
                             .font(.footnote)
                     }
                 }
                 
                 Section(header: Text("Danger Zone")) {
                     Button("Clear All Keys", role: .destructive) {
-                        selectedKeys.removeAll()
+                        confirmClear = true
                     }
+                    .disabled(selectedKeys.isEmpty || processing || passcodeThemeManager.isApplying)
                     Button("Restore Original Icons", role: .destructive) { restoreTheme() }
                     .disabled(processing || passcodeThemeManager.isApplying)
                 }
@@ -234,8 +245,16 @@ struct PasscodeView: View {
             .headerProminence(.increased)
             .navigationTitle("Passcode Theme")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("Clear selected theme images?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear selection", role: .destructive) {
+                    selectedKeys.removeAll()
+                    statusMessage = ""
+                }
+            } message: {
+                Text("This only clears the preview. Your installed theme stays unchanged.")
+            }
             .sheet(item: $showImagePicker) { keyId in
-                ImagePicker(imageData: $selectedKeys[keyId])
+                ImagePicker(imageData: $selectedKeys[keyId], status: $statusMessage)
             }
             .fileImporter(
                 isPresented: $showFilePicker,
@@ -573,7 +592,7 @@ struct PasscodeKeyButton: View {
             GeometryReader { geo in
                 ZStack {
                     if let data = imageData,
-                       let uiImage = UIImage(data: data) {
+                       let uiImage = ThemeImage.thumbnail(data) {
                         Image(uiImage: uiImage)
                             .resizable()
                             .scaledToFill()
@@ -585,6 +604,14 @@ struct PasscodeKeyButton: View {
                     } else {
                         Rectangle()
                             .fill(Color.gray.opacity(0.2))
+                            .overlay {
+                                if imageData == nil {
+                                    Text(key.digit).font(.title2)
+                                } else {
+                                    Label("Unreadable image", systemImage: "exclamationmark.triangle")
+                                        .font(.caption).multilineTextAlignment(.center)
+                                }
+                            }
                     }
                 }
                 .frame(
@@ -595,6 +622,7 @@ struct PasscodeKeyButton: View {
             .aspectRatio(1, contentMode: .fit)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(key.displayName)
     }
 }
 
@@ -604,6 +632,7 @@ extension String: @retroactive Identifiable {
 
 struct ImagePicker: UIViewControllerRepresentable {
     @Binding var imageData: Data?
+    var status: Binding<String> = .constant("")
     @Environment(\.dismiss) var dismiss
 
     func makeUIViewController(
@@ -640,44 +669,44 @@ struct ImagePicker: UIViewControllerRepresentable {
             _ picker: PHPickerViewController,
             didFinishPicking results: [PHPickerResult]
         ) {
-            parent.dismiss()
-            guard let result = results.first else { return }
-            result.itemProvider.loadObject( ofClass: UIImage.self ) {
-                [weak self] object, error in
-                guard let image = object as? UIImage else { return }
-                guard let self else { return }
-                let resized = self.resizeImage(
-                    image,
-                    targetHeight: 202
-                )
-                if let pngData = resized.pngData() {
-                    DispatchQueue.main.async {
-                        self.parent.imageData = pngData
+            guard let result = results.first else {
+                parent.dismiss()
+                return
+            }
+            let destination = parent
+            result.itemProvider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, error in
+                let png = url.flatMap { ThemeImage.thumbnail(at: $0)?.pngData() }
+                DispatchQueue.main.async {
+                    if let png {
+                        destination.imageData = png
+                        destination.status.wrappedValue = ""
+                    } else {
+                        destination.status.wrappedValue = "Error: " + (error?.localizedDescription ?? "Could not read that image. Choose another photo.")
                     }
+                    destination.dismiss()
                 }
             }
         }
+    }
+}
 
-        func resizeImage(
-            _ image: UIImage,
-            targetHeight: CGFloat
-        ) -> UIImage {
-            let scale = targetHeight / image.size.height
-            let newWidth = image.size.width * scale
-            let newSize = CGSize(
-                width: newWidth,
-                height: targetHeight
-            )
-            
-            let renderer = UIGraphicsImageRenderer( size: newSize )
-            return renderer.image { _ in
-                image.draw(
-                    in: CGRect(
-                        origin: .zero,
-                        size: newSize
-                    )
-                )
-            }
-        }
+private enum ThemeImage {
+    nonisolated static func thumbnail(at url: URL) -> UIImage? {
+        decode(CGImageSourceCreateWithURL(url as CFURL, nil))
+    }
+
+    nonisolated static func thumbnail(_ data: Data) -> UIImage? {
+        decode(CGImageSourceCreateWithData(data as CFData, nil))
+    }
+
+    nonisolated private static func decode(_ source: CGImageSource?) -> UIImage? {
+        guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 606
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }

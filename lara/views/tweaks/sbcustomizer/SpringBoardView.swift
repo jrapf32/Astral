@@ -48,6 +48,7 @@ struct GeneralOption: Identifiable {
 }
 
 struct SpringBoardView: View {
+    @State private var confirmReset = false
     // list of options
     @State var tweakOptions: [GeneralOption] = [
         .init(value: getDefaultStr(forKey: "Dock"), key: "Dock", sbType: .dock, title: NSLocalizedString("Dock", comment: "Springboard tool"), imageName: "dock.rectangle", fileType: OverwritingFileTypes.springboard, options: ["Visible", "Color", "Disabled"]),
@@ -78,18 +79,24 @@ struct SpringBoardView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink("Layout preview and presets") { AppearanceWorkbench() }
+                }
                 Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
                     Button("Apply") {
                         applyTweaks()
                     }
-                    Button("Reset all") {
-                        for ind in tweakOptions.indices {
-                            tweakOptions[ind].value = "Visible"
-                            tweakOptions[ind].selectedOption = "Visible"
-                            UserDefaults.standard.set("Visible", forKey: tweakOptions[ind].key)
+                    Button("Reset all", role: .destructive) { confirmReset = true }
+                        .confirmationDialog("Reset and apply all SpringBoard settings?", isPresented: $confirmReset, titleVisibility: .visible) {
+                            Button("Reset and apply", role: .destructive) {
+                                for ind in tweakOptions.indices {
+                                    tweakOptions[ind].value = "Visible"
+                                    tweakOptions[ind].selectedOption = "Visible"
+                                    UserDefaults.standard.set("Visible", forKey: tweakOptions[ind].key)
+                                }
+                                applyTweaks()
+                            }
                         }
-                        applyTweaks()
-                    }
                 }
                 ForEach($tweakOptions) { $option in
                     if doubleSystemVersion() <= option.maxVers {
@@ -105,7 +112,7 @@ struct SpringBoardView: View {
                                 option.value = newvalue
                                 UserDefaults.standard.set(newvalue, forKey: option.key)
                             }
-                            if option.selectedOption == "Color" || option.selectedOption == "Blur" {
+                            if let type = option.sbType, option.selectedOption == "Color" || option.selectedOption == "Blur" {
                                 if option.selectedOption == "Color" {
                                     HStack(spacing: 12) {
                                         Text("Color")
@@ -118,7 +125,7 @@ struct SpringBoardView: View {
                                             .frame(width: 40)
                                             .onChange(of: option.color) { newcolor in
                                                 do {
-                                                    try SpringboardColorManager.createColor(forType: option.sbType!, color: CIColor(color: UIColor(newcolor)), blur: Int(option.blur), asTemp: false)
+                                                    try SpringboardColorManager.createColor(forType: type, color: CIColor(color: UIColor(newcolor)), blur: Int(option.blur), asTemp: false)
                                                     print("Success")
                                                 } catch {
                                                     print(error.localizedDescription)
@@ -135,7 +142,7 @@ struct SpringBoardView: View {
                                 }
                                 Slider(value: $option.blur, in: 0...150, step: 1.0, onEditingChanged: { _ in
                                     do {
-                                        try SpringboardColorManager.createColor(forType: option.sbType!, color: CIColor(color: UIColor(option.color)), blur: Int(option.blur), asTemp: false)
+                                        try SpringboardColorManager.createColor(forType: type, color: CIColor(color: UIColor(option.color)), blur: Int(option.blur), asTemp: false)
                                         print("Success")
                                     } catch {
                                         print(error.localizedDescription)
@@ -155,13 +162,14 @@ struct SpringBoardView: View {
 
     func load() {
         for (i, option) in tweakOptions.enumerated() {
-            tweakOptions[i].value = getDefaultStr(forKey: option.key)
-            tweakOptions[i].selectedOption = tweakOptions[i].value
-            if option.sbType != nil {
-                if option.value == "Color" {
-                    tweakOptions[i].color = SpringboardColorManager.getColor(forType: option.sbType!)
-                    tweakOptions[i].blur = SpringboardColorManager.getBlur(forType: option.sbType!)
-                }
+            let saved = getDefaultStr(forKey: option.key)
+            let value = option.options.contains(saved) ? saved : "Visible"
+            tweakOptions[i].value = value
+            tweakOptions[i].selectedOption = value
+            if let type = option.sbType, value == "Color" {
+                tweakOptions[i].color = SpringboardColorManager.getColor(forType: type)
+                let blur = SpringboardColorManager.getBlur(forType: type)
+                tweakOptions[i].blur = blur.isFinite ? min(150, max(0, blur)) : 30
             }
         }
     }
@@ -245,7 +253,7 @@ struct SpringBoardView: View {
             }
         }
         if failed {
-            Alertinator.shared.alert(title: "useless ass alert", body: "something failed while applying tweaks")
+            Alertinator.shared.alert(title: "Changes incomplete", body: "One or more settings could not be applied. Review the log before trying again.")
         } else {
             Alertinator.shared.alert(title: "Success!", body: "Respring to see changes.", actionLabel: "Respring", action: { mgr.respring() })
         }

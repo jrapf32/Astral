@@ -16,21 +16,47 @@ struct LiquidGlassView: View {
     @EnvironmentObject private var mgr: laramgr
     
     @State private var gpCurrentDict: NSMutableDictionary = NSMutableDictionary()
-    @State private var trueBool: Bool = true
+    @AppStorage("lara.glass.showPreview") private var showPreview = true
     
-    @State private var dumbassToggleThatMakesTheViewUpdate: Bool = false
+    @AppStorage("lara.glass.compare") private var comparePreview = false
+    @AppStorage("lara.glass.flat") private var flatPreview = false
+    @AppStorage("lara.glass.fallback") private var fallbackPreview = false
+    @State private var confirmRestore = false
+    @State private var previewRevision: Bool = false
     
     var body: some View {
         NavigationStack {
             List {
                 Section(header: HeaderLabel(text: "Applying", icon: "checkmark")) {
                     Button("Apply Tweaks", action: { applyLiquidGlass() })
-                    Button("Reset Tweaks", action: { restoreLiquidGlass() })
+                    Button("Reset Tweaks", role: .destructive) { confirmRestore = true }
+                        .confirmationDialog("Restore saved Liquid Glass settings?", isPresented: $confirmRestore, titleVisibility: .visible) {
+                            Button("Restore settings", role: .destructive) { restoreLiquidGlass() }
+                        }
                 }
                 
                 Section(header: HeaderLabel(text: "Preview", icon: "eye")) {
-                    LiquidGlassPreview(lgDisabled: gpKeyBinding("com.apple.SwiftUI.DisableSolarium"), lgFallback: gpKeyBinding("SolariumForceFallback"))
-                        .listRowInsets(EdgeInsets())
+                    Toggle("Show live preview", isOn: $showPreview)
+                    if showPreview {
+                        LiquidGlassPreview(lgDisabled: gpKeyBinding("com.apple.SwiftUI.DisableSolarium"), lgFallback: gpKeyBinding("SolariumForceFallback"))
+                            .listRowInsets(EdgeInsets())
+                        Toggle("Compare with saved preview", isOn: $comparePreview)
+                        if comparePreview {
+                            LiquidGlassPreview(lgDisabled: $flatPreview, lgFallback: $fallbackPreview)
+                                .listRowInsets(EdgeInsets())
+                            Toggle("Flat preview", isOn: $flatPreview)
+                            Toggle("Gray background preview", isOn: $fallbackPreview)
+                            Text("Comparison settings are saved locally and never applied.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("Reset preview settings") {
+                        showPreview = true
+                        comparePreview = false
+                        flatPreview = false
+                        fallbackPreview = false
+                    }
+                    NavigationLink("Saved appearance previews") { AppearanceWorkbench() }
                 }
                 
                 Section(header: HeaderLabel(text: "User Interface", icon: "iphone"), footer: Text("Solarium Fallback - This will give all liquid glass elements a gray background.\n\nDisable Liquid Glass - This will actually disable liquid glass, reverting back to the iOS 18 UI, with some major visual bugs (especially in the Control Center).")) {
@@ -59,7 +85,10 @@ struct LiquidGlassView: View {
     
     // MARK: file loading functions. root you said that making my comments uppercase sounds like i'm vibecoding so this will all be lowercase from now on.
     private func loadGPData() {
-        let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                Alertinator.shared.alert(title: "Documents unavailable", body: "Could not open the preferences backup.")
+                return
+            }
         let gpSavedURL = docsDir.appendingPathComponent("SavedGlobalPrefs.plist")
         let gpCurrentURL = URL(fileURLWithPath: gpCurrentPath)
         
@@ -93,7 +122,10 @@ struct LiquidGlassView: View {
     
     func restoreLiquidGlass() {
         do {
-            let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            guard let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                Alertinator.shared.alert(title: "Documents unavailable", body: "Could not open the preferences backup.")
+                return
+            }
             let gpSavedURL = docsDir.appendingPathComponent("SavedGlobalPrefs.plist")
             
             if FileManager.default.fileExists(atPath: gpSavedURL.path) {
@@ -111,17 +143,17 @@ struct LiquidGlassView: View {
     // MARK: bindings
     private func gpKeyBinding<T: Equatable>(_ key: String, type: T.Type = Bool.self, default: T? = false, enable: T? = true) -> Binding<Bool> {
         return Binding(get: {
-            _ = dumbassToggleThatMakesTheViewUpdate
+            _ = previewRevision
             if let value = gpCurrentDict[key] as? T?, let enable {
                 return value == enable
             }
             return false
         }, set: { enabled in
             if enabled {
-                dumbassToggleThatMakesTheViewUpdate.toggle()
+                previewRevision.toggle()
                 gpCurrentDict[key] = enable
             } else {
-                dumbassToggleThatMakesTheViewUpdate.toggle()
+                previewRevision.toggle()
                 gpCurrentDict.removeObject(forKey: key)
             }
         })

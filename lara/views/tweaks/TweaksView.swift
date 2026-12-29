@@ -15,6 +15,7 @@ struct TweaksView: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink("Appearance previews") { AppearanceWorkbench() }
                     NavigationLink(destination: LaraLoaderScreen()) {
                         Label {
                             VStack(alignment: .leading, spacing: 3) {
@@ -35,7 +36,7 @@ struct TweaksView: View {
             .toolbar {
                 if selectedlogsdisplaymode == .toolbar {
                     Button(action: {
-                        mgr.showLogs.toggle()
+                        mgr.showLogs = true
                     }) {
                         Image(systemName: "terminal")
                     }

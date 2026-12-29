@@ -17,7 +17,8 @@ struct LaraLoaderScreen: View {
                 VStack(spacing: 16) {
                     Label("Library unavailable", systemImage: "exclamationmark.folder")
                         .font(.headline)
-                    Text(error).foregroundStyle(.secondary)
+                    Text(error).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Your saved library has not been reset.").font(.footnote)
                     Button("Retry", action: open)
                 }
                 .padding()
@@ -32,6 +33,7 @@ struct LaraLoaderScreen: View {
     }
 
     private func open() {
+        guard session == nil else { return }
         do {
             let directory = URL.applicationSupportDirectory.appendingPathComponent("TweakLoader")
             let host = LaraTweakHost(runner: LaraSpringBoard(mgr: .shared))
