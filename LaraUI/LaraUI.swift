@@ -219,7 +219,7 @@ struct AreaView: View {
                     case .remote: TweakPreview(screen: .remote)
                     case .spring: TweakPreview(screen: .spring)
                     case .card: CardView()
-                    case .custom: CustomView()
+                    case .custom: CustomView(mgr: laramgr.shared)
                     case .limit: AppsView()
                     case .tools: ToolsView()
                     default: TweakPreview(screen: screen)
