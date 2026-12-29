@@ -50,7 +50,7 @@ private func clearImmutableForOverwriteIfNeeded(path: String) -> String? {
     }
 }
 
-final class laramgr: ObservableObject {
+public final class laramgr: ObservableObject {
     @Published var log: String = ""
     @Published var hasOffsets: Bool = false
     @Published var dsrunning: Bool = false
@@ -99,7 +99,7 @@ final class laramgr: ObservableObject {
     var sbProc: RemoteCall?
     var ytProc = RemoteCall(process: "youtube", useMigFilterBypass: false)
     
-    static let shared = laramgr()
+    public static let shared = laramgr()
     static let fontpath = "/System/Library/Fonts/Core/SFUI.ttf"
     static let italicfontpath = "/System/Library/Fonts/Core/SFUIItalic.ttf"
     static let monofontpath = "/System/Library/Fonts/Core/SFUIMono.ttf"
