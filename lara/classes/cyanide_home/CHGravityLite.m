@@ -1451,6 +1451,137 @@ static bool gl_build_group_snapshot(uint64_t groups,
     return true;
 }
 
+// In-place UIKit dynamics: keep each SBIconView inside its own SBIconListView
+// and run a per-page animator against the page bounds. Moving real icon views
+// into overlays broke SpringBoard's page purging/layout and leaked icons onto
+// other pages after Gravity stopped.
+static bool gl_build_group_in_place(uint64_t groups,
+                                    uint64_t listView,
+                                    uint64_t iconViewCls,
+                                    CHGravityConfig config,
+                                    bool isDock)
+{
+    enum { ICON_CAP = 256 };
+    uint64_t iconViews[ICON_CAP] = {0};
+    int iconCount = ch_list_view_icon_views(listView, iconViews, ICON_CAP, true);
+    if (iconCount <= 0) {
+        ch_logf("[GRAVITY] in-place: no SBIconViews on this page\n");
+        return false;
+    }
+    GL_CGRect pageBounds = {0};
+    if (!gl_get_rect(listView, "bounds", &pageBounds) || !gl_rect_valid(pageBounds)) {
+        ch_logf("[GRAVITY] in-place: invalid page bounds\n");
+        return false;
+    }
+
+    uint64_t icons = gl_new_remote("NSMutableArray");
+    uint64_t liveItems = gl_new_remote("NSMutableArray");
+    uint64_t liveParents = gl_new_remote("NSMutableArray");
+    uint64_t liveFrames = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(icons) || !r_is_objc_ptr(liveItems) ||
+        !r_is_objc_ptr(liveParents) || !r_is_objc_ptr(liveFrames)) {
+        if (icons) gl_release(icons);
+        if (liveItems) gl_release(liveItems);
+        if (liveParents) gl_release(liveParents);
+        if (liveFrames) gl_release(liveFrames);
+        return false;
+    }
+
+    int added = 0;
+    for (int i = 0; i < iconCount; i++) {
+        uint64_t icon = iconViews[i];
+        if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
+        uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(parent) || parent != listView) continue;
+        GL_CGRect originalFrame;
+        GL_CGRect iconBounds;
+        if (!gl_get_rect(icon, "frame", &originalFrame) ||
+            !gl_get_rect(icon, "bounds", &iconBounds) ||
+            !gl_rect_valid(originalFrame) || !gl_rect_valid(iconBounds)) continue;
+        uint64_t frameValue = gl_value_with_rect(originalFrame);
+        if (!r_is_objc_ptr(frameValue)) continue;
+        gl_reset_transform(icon);
+        gl_array_add(icons, icon);
+        gl_array_add(liveItems, icon);
+        gl_array_add(liveParents, parent);
+        gl_array_add(liveFrames, frameValue);
+        added++;
+    }
+    if (added <= 0) {
+        ch_logf("[GRAVITY] in-place: no visible icons in page\n");
+        gl_release(icons); gl_release(liveItems);
+        gl_release(liveParents); gl_release(liveFrames);
+        return false;
+    }
+
+    uint64_t animator = gl_animator_for_reference_view(listView);
+    if (!r_is_objc_ptr(animator)) {
+        ch_logf("[GRAVITY] in-place: animator failed\n");
+        gl_release(icons); gl_release(liveItems);
+        gl_release(liveParents); gl_release(liveFrames);
+        return false;
+    }
+
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", icons);
+    if (r_is_objc_ptr(collision)) {
+        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
+        gl_release(collision);
+    }
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", icons);
+    if (r_is_objc_ptr(itemBehavior)) {
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
+        gl_set_double(itemBehavior, "setDensity:", 1.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
+        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
+        r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
+        gl_release(itemBehavior);
+    }
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", icons);
+    if (r_is_objc_ptr(gravity)) {
+        gl_set_double(gravity, "setAngle:", M_PI_2);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
+        r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
+        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
+        if (n < 8) {
+            s_gravity_ptrs[n] = gravity;
+            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
+        }
+        gl_release(gravity);
+    }
+
+    uint64_t group = gl_new_remote("NSMutableDictionary");
+    if (r_is_objc_ptr(group)) {
+        gl_dict_set(group, "animator", animator);
+        gl_dict_set(group, "icons", icons);
+        gl_dict_set(group, "snapshots", icons);
+        gl_dict_set(group, "liveItems", liveItems);
+        gl_dict_set(group, "liveParents", liveParents);
+        gl_dict_set(group, "liveFrames", liveFrames);
+        gl_dict_set(group, "listView", listView);
+        gl_array_add(groups, group);
+        gl_release(group);
+    } else {
+        gl_release(animator);
+        gl_release(icons); gl_release(liveItems);
+        gl_release(liveParents); gl_release(liveFrames);
+        return false;
+    }
+
+    uint64_t isRunning = gl_safe_msg(animator, "isRunning", 0, 0, 0, 0) & 0xff;
+    uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
+    ch_logf("[GRAVITY] Captured %s in-place: %d live item(s) (%.0f×%.0f pt), physics=%s behaviors=%llu\n",
+           isDock ? "dock" : "home screen", added,
+           pageBounds.w, pageBounds.h,
+           isRunning ? "running" : "starting", behaviorCount);
+    gl_release(animator);
+    gl_release(icons); gl_release(liveItems);
+    gl_release(liveParents); gl_release(liveFrames);
+    return true;
+}
+
 static bool gl_build_group(uint64_t groups,
                            uint64_t listView,
                            uint64_t iconViewCls,
@@ -1459,11 +1590,7 @@ static bool gl_build_group(uint64_t groups,
                            bool useIOS26Path)
 {
     (void)useIOS26Path;
-    // Always place the real icon views inside a per-page overlay hosted by the
-    // page's superview. Window-hosted snapshot overlays stayed on screen when
-    // swiping (so page 1 icons appeared on page 2), and off-screen snapshots
-    // could be blank because those views had never been rendered.
-    return gl_build_group_ios26_per_icon(groups, listView, iconViewCls, config, isDock);
+    return gl_build_group_in_place(groups, listView, iconViewCls, config, isDock);
 }
 
 static bool gl_gravity_stop_inner(void)

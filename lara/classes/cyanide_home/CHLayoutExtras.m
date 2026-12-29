@@ -1592,6 +1592,22 @@ static int rc_apply_icon_info_to_page(uint64_t listView, RCResizeCtx *ctx,
             r_msg2_main_raw(imageView, "setIconImageInfo:",
                             &ctx->info, sizeof(ctx->info),
                             NULL, 0, NULL, 0, NULL, 0);
+            // iOS 27 renders app icons through an IconServices layer that keeps
+            // its own mask. Clip the image view layer as well so the requested
+            // corner radius is visible immediately.
+            double layerRadius = ctx->info.cornerRadius;
+            uint8_t yes = 1;
+            if (r_responds_main(imageView, "setClipsToBounds:"))
+                r_msg2_main_raw(imageView, "setClipsToBounds:",
+                                &yes, sizeof(yes), NULL, 0, NULL, 0, NULL, 0);
+            uint64_t imageLayer = r_msg2_main(imageView, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(imageLayer)) {
+                r_msg2_main_raw(imageLayer, "setCornerRadius:",
+                                &layerRadius, sizeof(layerRadius),
+                                NULL, 0, NULL, 0, NULL, 0);
+                r_msg2_main_raw(imageLayer, "setMasksToBounds:",
+                                &yes, sizeof(yes), NULL, 0, NULL, 0, NULL, 0);
+            }
             // The setter returns early when the stored info already matches,
             // which leaves the old mask/image on screen until SpringBoard next
             // rebuilds the view (e.g. after leaving the app switcher). Force
@@ -2038,6 +2054,9 @@ bool ch_layout_apply_in_session_shape(double exL, double exR, double exT, double
                                        double customRadius)
 {
     if (ds_layout_ios_major() >= 26) {
+        // A page-wide layout rebuild removes/recreates icon views; stop
+        // Gravity first so it never restores stale views over the new ones.
+        (void)ch_gravity_stop();
         return ch_layout_apply_in_session_ios26(exL, exR, exT, exB,
                                                         dockExL, dockExR, homeScale, dockScale,
                                                         customRadius);

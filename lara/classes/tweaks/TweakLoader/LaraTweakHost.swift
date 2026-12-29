@@ -261,7 +261,11 @@ final class LaraTweakHost: TweakHost {
         let nextGravity = settings[.gravity].flatMap(Double.init).map {
             LaraEffect.Gravity(magnitude: $0 / 16, angle: .pi / 2 + snapshot.number(.tilt) * .pi / 180)
         }
-        if gravity != nextGravity || (newSession && nextGravity != nil) {
+        let layoutWillStopGravity = steps.contains {
+            $0.key == .columns || $0.key == .scale || $0.key == .radius
+        }
+        if gravity != nextGravity || (newSession && nextGravity != nil) ||
+            (layoutWillStopGravity && nextGravity != nil) {
             steps.append(Step(key: nil, apply: .gravity(nextGravity), undo: .gravity(gravity)))
         }
 
