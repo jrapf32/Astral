@@ -48,7 +48,7 @@ static int ch_collect_views_impl(bool onMain, uint64_t root, uint64_t klass,
         uint64_t v = q[head++];
         visited++;
         if (!v) continue;
-        if (sw_msg(onMain, v, selKind, klass, 0, 0, 0)) {
+        if ((sw_msg(onMain, v, selKind, klass, 0, 0, 0) & 0xff) != 0) {
             if (found < cap) out[found++] = v;
             continue;
         }

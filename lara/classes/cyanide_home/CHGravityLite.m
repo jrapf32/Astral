@@ -311,7 +311,8 @@ static bool gl_convert_rect_to_view(uint64_t view,
 static bool gl_view_is_hidden(uint64_t view)
 {
     if (!r_is_objc_ptr(view)) return true;
-    if (r_responds_main(view, "isHidden") && r_msg2_main(view, "isHidden", 0, 0, 0, 0)) return true;
+    if (r_responds_main(view, "isHidden") &&
+        (r_msg2_main(view, "isHidden", 0, 0, 0, 0) & 0xff) != 0) return true;
     return false;
 }
 
@@ -610,7 +611,7 @@ static void gl_remove_push_behaviors(uint64_t animator)
     for (uint64_t i = 0; i < count; i++) {
         uint64_t behavior = gl_array_object(list, i);
         if (!r_is_objc_ptr(behavior)) continue;
-        if (!r_msg2(behavior, "isKindOfClass:", pushCls, 0, 0, 0)) continue;
+        if ((r_msg2(behavior, "isKindOfClass:", pushCls, 0, 0, 0) & 0xff) == 0) continue;
         r_msg2_main(animator, "removeBehavior:", behavior, 0, 0, 0);
     }
     if (copy) gl_release(copy);
@@ -692,7 +693,7 @@ static uint64_t gl_icon_list_from_folder_controller(uint64_t folderController,
 static uint64_t gl_current_root_list_view(uint64_t ctrl, uint64_t mgr)
 {
     uint64_t list = 0;
-    if (gl_safe_msg(ctrl, "hasOpenFolder", 0, 0, 0, 0)) {
+    if ((gl_safe_msg(ctrl, "hasOpenFolder", 0, 0, 0, 0) & 0xff) != 0) {
         list = gl_safe_msg(ctrl, "currentFolderIconList", 0, 0, 0, 0);
         if (!r_is_objc_ptr(list)) list = gl_safe_msg(ctrl, "currentFolderIconListView", 0, 0, 0, 0);
     }
@@ -712,7 +713,7 @@ static uint64_t gl_current_root_list_view(uint64_t ctrl, uint64_t mgr)
 static uint64_t gl_current_root_list_view_ios26_legacy(uint64_t ctrl)
 {
     uint64_t list = 0;
-    if (gl_safe_msg(ctrl, "hasOpenFolder", 0, 0, 0, 0)) {
+    if ((gl_safe_msg(ctrl, "hasOpenFolder", 0, 0, 0, 0) & 0xff) != 0) {
         list = gl_safe_msg(ctrl, "currentFolderIconList", 0, 0, 0, 0);
     }
     if (!r_is_objc_ptr(list)) list = gl_safe_msg(ctrl, "currentRootIconList", 0, 0, 0, 0);
@@ -1124,7 +1125,7 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
         return false;
     }
 
-    uint64_t isRunning = gl_safe_msg(animator, "isRunning", 0, 0, 0, 0);
+    uint64_t isRunning = gl_safe_msg(animator, "isRunning", 0, 0, 0, 0) & 0xff;
     uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
     ch_logf("[GRAVITY] Captured %s: %d live item(s) (%.0f×%.0f pt), physics=%s behaviors=%llu\n",
            isDock ? "dock" : "home screen",
@@ -1519,7 +1520,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
 
         uint64_t currentListView = gl_current_root_list_view_ios26_legacy(ctrl);
         if (r_is_objc_ptr(currentListView) &&
-            r_msg2(currentListView, "isKindOfClass:", listViewCls, 0, 0, 0)) {
+            (r_msg2(currentListView, "isKindOfClass:", listViewCls, 0, 0, 0) & 0xff) != 0) {
             ch_logf("[GRAVITY] Capturing current home screen page...\n");
             if (gl_build_group(groups, currentListView, iconViewCls, config, false, true)) {
                 if (processedCount < LV_CAP) processed[processedCount++] = currentListView;

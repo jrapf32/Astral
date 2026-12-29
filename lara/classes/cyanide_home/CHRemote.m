@@ -1125,8 +1125,13 @@ static RCachedResult r_msg_main_cached_struct(uint64_t obj, uint64_t sel,
         }
         uint64_t retSlot = gInvScratch + 4 * R_INV_ARG_SLOT;
         if (e->retLen) {
+            // Zero at least a full 64-bit slot even for small (BOOL/char)
+            // returns. Otherwise bytes above retLen keep the previous cached
+            // invocation's result (e.g. a CGRect) and callers reading uint64_t
+            // see a truthy garbage value for NO.
+            size_t zeroLen = e->retLen < 8 ? 8 : (size_t)e->retLen;
             uint8_t zeroRet[R_INV_RET_SLOT] = {0};
-            if (!ch_remote_write(retSlot, zeroRet, (size_t)e->retLen)) break;
+            if (!ch_remote_write(retSlot, zeroRet, zeroLen)) break;
         }
 
         // The invocation is reused: a target or argument that failed to set
