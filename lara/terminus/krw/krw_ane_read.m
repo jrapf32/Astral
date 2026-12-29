@@ -399,8 +399,8 @@ static BOOL RelayBytesEqual(NSData *left, NSData *right,
     uint64_t forgedReadSink = relay;
     uint32_t readSinkLowPlane = _target.readSinkLowPlane;
     uint32_t readSinkHighPlane = _target.readSinkHighPlane;
-    if (readSinkHighPlane != readSinkLowPlane + 1 ||
-        (readSinkLowPlane != 235 && readSinkLowPlane != 237)) {
+    if (readSinkLowPlane == 0 ||
+        readSinkHighPlane != readSinkLowPlane + 1) {
         return [self fail:@"target read sink planes are unsupported"
                          code:34 error:error];
     }
@@ -502,7 +502,8 @@ static BOOL RelayBytesEqual(NSData *left, NSData *right,
     NSError *resetCurrentError = nil;
     NSError *resetLastError = nil;
     const BOOL needsAsyncReadSettle =
-        readSinkLowPlane == 237 || UsesComposedExactWrite(&_target);
+        _target.readPostObjectLinkOffset != 0 ||
+        UsesComposedExactWrite(&_target);
     // Redirect carriers can complete the read after loadModelData returns.
     // The H12 native carrier also showed late metadata stores after its
     // first composed restore batch. Waiting before any restore prevents

@@ -157,15 +157,17 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
                 hwxCPUSubtype, layout->aneGeneration]);
     }
 
-    const BOOL legacyGeometry =
-        layout->readPostObjectLinkOffset == 0 &&
-        layout->readSinkLowPlane == 235 &&
-        layout->writeLowPlane == 91;
-    const BOOL redirectGeometry =
-        layout->readPostObjectLinkOffset != 0 &&
-        layout->readSinkLowPlane == 237 &&
-        layout->writeLowPlane == 93;
-    if (!legacyGeometry && !redirectGeometry) {
+    const BOOL hasPostObjectLink =
+        layout->readPostObjectLinkOffset != 0;
+    const BOOL legacyGeometry = !hasPostObjectLink;
+    const BOOL redirectGeometry = hasPostObjectLink;
+    const BOOL supportedReadPlanes =
+        layout->readSinkHighPlane == layout->readSinkLowPlane + 1 &&
+        layout->readSinkLowPlane != 0;
+    const BOOL supportedWritePlanes =
+        layout->writeHighPlane == layout->writeLowPlane + 1 &&
+        layout->writeLowPlane != 0;
+    if (!supportedReadPlanes || !supportedWritePlanes) {
         return KRWTargetFail(errorMessage,
             @"the derived ANE carrier geometry has no supported model plan");
     }
@@ -192,7 +194,10 @@ BOOL KRWTargetConfigure(const KRWKernelLayout *layout,
     const KRWTemplate *zero = &kZeroGeneric;
     switch (hwxCPUSubtype) {
         case 3:
-            if (!legacyGeometry) break;
+            // The H12 native graph carries the saved-result plane used when
+            // the driver keeps the older read-sink frame. Its zero carrier is
+            // independent of the newer write-sink / post-object-link layout.
+            if (layout->readSinkLowPlane != 235) break;
             configured.readCarrierKind = KRWReadCarrierNative;
             configured.transientZeroWrite = YES;
             configured.zeroMapCount = 1;

@@ -415,12 +415,30 @@ static bool KRWBranchTarget(uint64_t pc, uint32_t instruction,
     return true;
 }
 
+static bool KRWIsFunctionStartWord(uint32_t word)
+{
+    // Kernel functions begin with BTI (usually BTI c) or a PAC prologue.
+    // Some builds combine / omit BTI and start with PACIBSP or PACIASP;
+    // recognizing both avoids folding a caller into the preceding function.
+    switch (word) {
+        case 0xd503241fu: // BTI
+        case 0xd503245fu: // BTI c
+        case 0xd503249fu: // BTI j
+        case 0xd50324dfu: // BTI jc
+        case 0xd503233fu: // PACIASP
+        case 0xd503237fu: // PACIBSP
+            return true;
+        default:
+            return false;
+    }
+}
+
 static bool KRWFindFunctionStart(const uint8_t *code, size_t length,
                                  size_t offset, size_t *start)
 {
     if (offset >= length || (offset & 3u)) return false;
     for (;;) {
-        if (KRWCodeWord(code, offset) == 0xd503245fu) {
+        if (KRWIsFunctionStartWord(KRWCodeWord(code, offset))) {
             *start = offset;
             return true;
         }
@@ -429,12 +447,17 @@ static bool KRWFindFunctionStart(const uint8_t *code, size_t length,
     }
 }
 
-static bool KRWFindUniqueCaller(const uint8_t *code, size_t length,
-                                uint64_t vmaddr, uint64_t target,
-                                size_t *caller)
+typedef struct {
+    size_t starts[32];
+    size_t count;
+} KRWCallerList;
+
+static bool KRWCollectCallers(const uint8_t *code, size_t length,
+                              uint64_t vmaddr, uint64_t target,
+                              KRWCallerList *callers)
 {
-    bool found = false;
-    size_t selected = 0;
+    if (!callers) return false;
+    memset(callers, 0, sizeof(*callers));
     for (size_t offset = 0; offset + 4 <= length; offset += 4) {
         uint64_t branchTarget = 0;
         if (!KRWBranchTarget(vmaddr + offset, KRWCodeWord(code, offset),
@@ -442,13 +465,20 @@ static bool KRWFindUniqueCaller(const uint8_t *code, size_t length,
             continue;
         }
         size_t start = 0;
-        if (!KRWFindFunctionStart(code, length, offset, &start) ||
-            (found && start != selected)) return false;
-        found = true;
-        selected = start;
+        if (!KRWFindFunctionStart(code, length, offset, &start)) return false;
+        bool duplicate = false;
+        for (size_t i = 0; i < callers->count; ++i) {
+            if (callers->starts[i] == start) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        if (callers->count >= sizeof(callers->starts) / sizeof(callers->starts[0]))
+            return false;
+        callers->starts[callers->count++] = start;
     }
-    if (found) *caller = selected;
-    return found;
+    return true;
 }
 
 static bool KRWDecodeSTPX(uint32_t instruction, bool *preindexed,
@@ -708,16 +738,19 @@ static int KRWFindANEWriteFlow(const uint8_t *code, size_t length,
 
 static bool KRWValidANEGeometry(const KRWKernelLayout *layout)
 {
-    const bool legacy = layout->readPostObjectLinkOffset == 0 &&
-        layout->readSinkLowPlane == 235 &&
-        layout->readSinkHighPlane == 236 &&
-        layout->writeLowPlane == 91 && layout->writeHighPlane == 92;
+    // Plane numbers are stack-table indices derived from the exact driver's
+    // saved-register layout. Builds can mix an older read sink frame with a
+    // newer write sink frame, so validate the relationships and context link
+    // shape rather than a fixed device/build pair of plane numbers.
+    if (layout->readSinkLowPlane == 0 || layout->writeLowPlane == 0 ||
+        layout->readSinkLowPlane > 0x10000 ||
+        layout->writeLowPlane > 0x10000 ||
+        layout->readSinkHighPlane != layout->readSinkLowPlane + 1 ||
+        layout->writeHighPlane != layout->writeLowPlane + 1) {
+        return false;
+    }
     const uint32_t link = layout->readPostObjectLinkOffset;
-    const bool redirect = link >= 0x2600 && link <= 0x2738 &&
-        (link & 7u) == 0 && layout->readSinkLowPlane == 237 &&
-        layout->readSinkHighPlane == 238 &&
-        layout->writeLowPlane == 93 && layout->writeHighPlane == 94;
-    return legacy || redirect;
+    return link == 0 || (link >= 0x2600 && link <= 0x2738 && (link & 7u) == 0);
 }
 
 // The exact ANE driver supplies every input. A unique PlanarMap helper leads
@@ -764,98 +797,117 @@ static int KRWFindANEGeometry(const KRWReader *reader,
                        "ANE planar-helper function start is missing");
     }
     const uint64_t helperAddress = text->vmaddr + helperStart;
-    size_t callerSite = 0;
-    if (!KRWFindUniqueCaller(code, length, text->vmaddr,
-                             helperAddress, &callerSite)) {
+    KRWCallerList immediateCallers = {0};
+    if (!KRWCollectCallers(code, length, text->vmaddr, helperAddress,
+                           &immediateCallers) || immediateCallers.count == 0) {
         return KRWFail(reason, reasonSize,
                        "ANE planar helper caller is missing or ambiguous");
-    }
-    const size_t immediateCaller = callerSite;
-    const uint64_t immediateAddress = text->vmaddr + immediateCaller;
-    size_t consumerSite = 0;
-    if (!KRWFindUniqueCaller(code, length, text->vmaddr,
-                             immediateAddress, &consumerSite)) {
-        return KRWFail(reason, reasonSize,
-                       "ANE planar consumer is missing or ambiguous");
-    }
-    KRWANEPrologue immediatePrologue;
-    KRWANEPrologue consumerPrologue;
-    if (KRWParseANEPrologue(code, length, immediateCaller,
-                            &immediatePrologue) != 0 ||
-        KRWParseANEPrologue(code, length, consumerSite,
-                            &consumerPrologue) != 0) {
-        return KRWFail(reason, reasonSize,
-                       "ANE planar frame prologue changed");
-    }
-
-    size_t helperCall = 0;
-    for (size_t offset = immediateCaller;
-         offset + 4 <= length; offset += 4) {
-        if (offset != immediateCaller &&
-            KRWCodeWord(code, offset) == 0xd503245fu) break;
-        uint64_t target = 0;
-        if (KRWBranchTarget(text->vmaddr + offset,
-                            KRWCodeWord(code, offset), &target) &&
-            target == helperAddress) {
-            helperCall = offset;
-            break;
-        }
-    }
-    uint32_t outputOffset = UINT32_MAX;
-    if (helperCall >= 6 * 4) {
-        for (size_t offset = helperCall - 6 * 4;
-             offset < helperCall; offset += 4) {
-            uint32_t destination = 0;
-            uint32_t source = 0;
-            uint32_t immediate = 0;
-            if (KRWDecodeAddX(KRWCodeWord(code, offset),
-                              &destination, &source, &immediate) &&
-                destination == 2 && source == 31) {
-                outputOffset = immediate;
-            }
-        }
     }
     uint32_t resultRegister = 0;
     uint32_t linkOffset = 0;
     uint32_t writeRegister = 0;
-    if (helperCall == 0 || outputOffset == UINT32_MAX ||
-        KRWFindANEReadFlow(code, length, &resultRegister, &linkOffset) != 0 ||
+    if (KRWFindANEReadFlow(code, length, &resultRegister, &linkOffset) != 0 ||
         KRWFindANEWriteFlow(code, length, &writeRegister) != 0 ||
-        resultRegister >= 31 || writeRegister >= 31 ||
-        !consumerPrologue.saved[resultRegister] ||
-        !immediatePrologue.saved[writeRegister]) {
+        resultRegister >= 31 || writeRegister >= 31) {
         return KRWFail(reason, reasonSize,
                        "ANE carrier data flow changed");
     }
-    const uint32_t assignmentOffset = 0x2c;
-    const uint32_t readSlot = consumerPrologue.slots[resultRegister];
-    const uint32_t writeSlot = immediatePrologue.slots[writeRegister];
-    const uint64_t readStart =
-        (uint64_t)readSlot + immediatePrologue.frameSize;
-    const uint64_t assignmentStart =
-        (uint64_t)outputOffset + assignmentOffset;
-    if (readStart < assignmentStart || writeSlot < assignmentStart) {
-        return KRWFail(reason, reasonSize,
-                       "ANE carrier plane calculation underflow");
+
+    bool haveGeometry = false;
+    uint32_t selectedReadLow = 0;
+    uint32_t selectedWriteLow = 0;
+    uint32_t selectedLink = 0;
+    for (size_t ci = 0; ci < immediateCallers.count; ++ci) {
+        const size_t immediateCaller = immediateCallers.starts[ci];
+        const uint64_t immediateAddress = text->vmaddr + immediateCaller;
+        KRWCallerList consumers = {0};
+        if (!KRWCollectCallers(code, length, text->vmaddr, immediateAddress,
+                               &consumers) || consumers.count == 0) continue;
+        KRWANEPrologue immediatePrologue;
+        if (KRWParseANEPrologue(code, length, immediateCaller,
+                                &immediatePrologue) != 0 ||
+            !immediatePrologue.saved[writeRegister]) continue;
+
+        size_t helperCall = 0;
+        for (size_t offset = immediateCaller;
+             offset + 4 <= length; offset += 4) {
+            if (offset != immediateCaller &&
+                KRWIsFunctionStartWord(KRWCodeWord(code, offset))) break;
+            uint64_t target = 0;
+            if (KRWBranchTarget(text->vmaddr + offset,
+                                KRWCodeWord(code, offset), &target) &&
+                target == helperAddress) {
+                helperCall = offset;
+                break;
+            }
+        }
+        uint32_t outputOffset = UINT32_MAX;
+        if (helperCall >= 6 * 4) {
+            for (size_t offset = helperCall - 6 * 4;
+                 offset < helperCall; offset += 4) {
+                uint32_t destination = 0;
+                uint32_t source = 0;
+                uint32_t immediate = 0;
+                if (KRWDecodeAddX(KRWCodeWord(code, offset),
+                                  &destination, &source, &immediate) &&
+                    destination == 2 && source == 31) {
+                    outputOffset = immediate;
+                }
+            }
+        }
+        if (helperCall == 0 || outputOffset == UINT32_MAX) continue;
+
+        const uint32_t writeSlot = immediatePrologue.slots[writeRegister];
+        const uint32_t assignmentOffset = 0x2c;
+        const uint64_t assignmentStart =
+            (uint64_t)outputOffset + assignmentOffset;
+        if (writeSlot < assignmentStart) continue;
+        const uint64_t writeBytes = writeSlot - assignmentStart;
+        if ((writeBytes & 3u) ||
+            writeBytes / 4 > UINT32_MAX - 1) continue;
+
+        for (size_t k = 0; k < consumers.count; ++k) {
+            const size_t consumerSite = consumers.starts[k];
+            KRWANEPrologue consumerPrologue;
+            if (KRWParseANEPrologue(code, length, consumerSite,
+                                    &consumerPrologue) != 0 ||
+                !consumerPrologue.saved[resultRegister]) continue;
+            const uint32_t readSlot = consumerPrologue.slots[resultRegister];
+            const uint64_t readStart =
+                (uint64_t)readSlot + immediatePrologue.frameSize;
+            if (readStart < assignmentStart) continue;
+            const uint64_t readBytes = readStart - assignmentStart;
+            if ((readBytes & 3u) || readBytes / 4 > UINT32_MAX - 1) continue;
+            uint32_t readLow = (uint32_t)(readBytes / 4);
+            uint32_t writeLow = (uint32_t)(writeBytes / 4);
+            uint32_t link = linkOffset == 0x2748 ? 0 : linkOffset;
+            bool validLink = link == 0 ||
+                (link >= 0x2600 && link <= 0x2738 && (link & 7u) == 0);
+            if (!validLink || readLow == 0 || writeLow == 0) continue;
+            if (!haveGeometry) {
+                haveGeometry = true;
+                selectedReadLow = readLow;
+                selectedWriteLow = writeLow;
+                selectedLink = link;
+            } else if (selectedReadLow != readLow ||
+                       selectedWriteLow != writeLow ||
+                       selectedLink != link) {
+                return KRWFail(reason, reasonSize,
+                               "ANE carrier geometry is ambiguous");
+            }
+        }
     }
-    const uint64_t readBytes = readStart - assignmentStart;
-    const uint64_t writeBytes = writeSlot - assignmentStart;
-    if ((readBytes & 3u) || (writeBytes & 3u) ||
-        readBytes / 4 > UINT32_MAX - 1 ||
-        writeBytes / 4 > UINT32_MAX - 1) {
-        return KRWFail(reason, reasonSize,
-                       "ANE carrier planes are not 32-bit aligned");
-    }
-    layout->readSinkLowPlane = (uint32_t)(readBytes / 4);
-    layout->readSinkHighPlane = layout->readSinkLowPlane + 1;
-    layout->writeLowPlane = (uint32_t)(writeBytes / 4);
-    layout->writeHighPlane = layout->writeLowPlane + 1;
-    layout->readPostObjectLinkOffset =
-        linkOffset == 0x2748 ? 0 : linkOffset;
-    if (!KRWValidANEGeometry(layout)) {
+    if (!haveGeometry) {
         return KRWFail(reason, reasonSize,
                        "ANE carrier geometry is unsupported");
     }
+    const uint32_t assignmentOffset = 0x2c;
+    (void)assignmentOffset;
+    layout->writeLowPlane = selectedWriteLow;
+    layout->writeHighPlane = selectedWriteLow + 1;
+    layout->readPostObjectLinkOffset = selectedLink;
+    layout->readSinkLowPlane = selectedReadLow;
+    layout->readSinkHighPlane = selectedReadLow + 1;
     return 0;
 }
 
@@ -1108,16 +1160,16 @@ static int KRWFindAperture(const KRWReader *reader,
                            char *reason,
                            size_t reasonSize)
 {
+    // Match only the stable aperture-table lookup prefix. Compiler versions
+    // differ in how the following iteration loop is laid out (patience
+    // sorting / instruction scheduling moves the loop body).
     static const KRWMaskedInstruction pattern[] = {
-        {0xd503245fu, 0xffffffffu}, {0x90000008u, 0x9f00001fu},
-        {0x39400108u, 0xffc003ffu}, {0x36000008u, 0xfff8001fu},
-        {0xb4000001u, 0xff00001fu}, {0x90000008u, 0x9f00001fu},
-        {0xf9400108u, 0xffc003ffu}, {0xb9400108u, 0xffffffffu},
-        {0x34000008u, 0xff00001fu}, {0xd2800009u, 0xffffffffu},
-        {0x9000000au, 0x9f00001fu}, {0xf940014au, 0xffc003ffu},
-        {0x9100414bu, 0xffffffffu}, {0x14000000u, 0xfc000000u},
-        {0x91000529u, 0xffffffffu}, {0x9100616bu, 0xffffffffu},
-        {0xf1000508u, 0xffffffffu}, {0x54000000u, 0xff00001fu},
+        {0x90000008u, 0x9f00001fu}, {0x39400108u, 0xffc003ffu},
+        {0x36000008u, 0xfff8001fu}, {0xb4000001u, 0xff00001fu},
+        {0x90000008u, 0x9f00001fu}, {0xf9400108u, 0xffc003ffu},
+        {0xb9400108u, 0xffffffffu}, {0x34000008u, 0xff00001fu},
+        {0xd2800009u, 0xffffffffu}, {0x9000000au, 0x9f00001fu},
+        {0xf940014au, 0xffc003ffu},
     };
     const uint8_t *code = reader->bytes + text->fileoff;
     size_t length = (size_t)text->filesize;
@@ -1125,10 +1177,11 @@ static int KRWFindAperture(const KRWReader *reader,
     size_t matches = 0;
     KRWAperture candidate = {0};
     for (size_t offset = 0;
-         offset + patternSize * 4 <= length; offset += 4) {
+         offset + (patternSize + 1) * 4 <= length; offset += 4) {
+        if (!KRWIsFunctionStartWord(KRWCodeWord(code, offset))) continue;
         bool match = true;
         for (size_t index = 0; index < patternSize; ++index) {
-            if ((KRWCodeWord(code, offset + index * 4) &
+            if ((KRWCodeWord(code, offset + (index + 1) * 4) &
                  pattern[index].mask) != pattern[index].value) {
                 match = false;
                 break;
