@@ -438,6 +438,18 @@ bool ch_tweak_undo_pending_i(int tweak)
     return ch_tweak_undo_pending((CHTweak)tweak);
 }
 
+// Undo hooks for tweaks whose apply side is not present in this build.
+int ch_remove_double_tap_to_lock(void)
+{
+    return 0;
+}
+
+void ch_refresh_root_folder_after_app_library_change(uint64_t rootFC, uint64_t rootView)
+{
+    (void)rootFC;
+    (void)rootView;
+}
+
 bool ch_tweak_undo_i(int tweak)
 {
     return ch_tweak_undo((CHTweak)tweak);

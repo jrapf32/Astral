@@ -17,6 +17,13 @@ private func lara_fs_snapshot_list(
     _ flags: UInt32
 ) -> Int32
 
+@_silgen_name("fs_snapshot_delete")
+private func lara_fs_snapshot_delete(
+    _ fd: Int32,
+    _ name: UnsafePointer<CChar>?,
+    _ flags: UInt32
+) -> Int32
+
 private func laraCString<T>(_ tuple: inout T) -> String {
     withUnsafePointer(to: &tuple) { ptr in
         ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<T>.size) {
@@ -461,7 +468,6 @@ extension santanderfs {
 
         let sorted = largeitems(files: files, dirtotals: dirtotals, minSize: minSize, kind: kind)
         progress(scanned, skipped, normroot, sorted)
-        let vfsProbes = laraDiskDiag.probeProtectedDirectories(skippedDirPaths)
         return santanderlargefilescan(
             files: sorted,
             scanned: scanned,
@@ -470,7 +476,7 @@ extension santanderfs {
             scannedAllocatedBytes: scannedAllocated,
             resolvedRoot: normroot,
             skippedSamples: skippedSamples,
-            vfsProbes: vfsProbes
+            vfsProbes: []
         )
     }
 
@@ -588,6 +594,7 @@ struct santanderlargefilesview: View {
     @State private var selecting = false
     @State private var selectedPaths = Set<String>()
     @State private var pendingDelete: [santanderlargefile] = []
+    @State private var pendingSnapshotDelete = false
     @State private var infoitem: santanderitem?
     @State private var msg: santandermsg?
 
@@ -728,6 +735,15 @@ struct santanderlargefilesview: View {
                                 copyReport()
                             } label: {
                                 Label("Copy Report", systemImage: "doc.on.doc")
+                            }
+
+                            if readsbx {
+                                Divider()
+                                Button(role: .destructive) {
+                                    pendingSnapshotDelete = true
+                                } label: {
+                                    Label("Delete APFS Snapshots", systemImage: "externaldrive.badge.xmark")
+                                }
                             }
                         } label: {
                             Label("Create Storage Report", systemImage: "doc.text")
@@ -872,6 +888,14 @@ struct santanderlargefilesview: View {
             }
             .alert(item: $msg) { msg in
                 Alert(title: Text(msg.title), message: Text(msg.text), dismissButton: .default(Text("OK")))
+            }
+            .alert("Delete APFS Snapshots", isPresented: $pendingSnapshotDelete) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete All", role: .destructive) {
+                    deleteAllSnapshots()
+                }
+            } message: {
+                Text("Deletes every APFS snapshot on mounted APFS volumes except the currently booted root. Snapshot-pinned blocks are freed immediately. This cannot be undone.")
             }
             .alert("Delete Files", isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } })) {
                 Button("Cancel", role: .cancel) {
@@ -1090,6 +1114,127 @@ struct santanderlargefilesview: View {
         return out.isEmpty ? ["  (no paths checked)"] : out
     }
 
+    private func apfsMountPaths() -> [String] {
+        var paths: [String] = ["/"]
+        var mnt: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo(&mnt, MNT_NOWAIT)
+        if count > 0, let mnt {
+            for i in 0..<Int(count) {
+                var fs = mnt[i]
+                let type = laraCString(&fs.f_fstypename)
+                guard type == "apfs" else { continue }
+                let on = laraCString(&fs.f_mntonname)
+                if !on.isEmpty && !paths.contains(on) {
+                    paths.append(on)
+                }
+            }
+        }
+        return paths
+    }
+
+    private func listSnapshots(at path: String) -> (names: [String], error: String?) {
+        let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return ([], "open failed errno=\(errno)") }
+        defer { Darwin.close(fd) }
+
+        var al = attrlist()
+        al.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        al.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME)
+
+        var names: [String] = []
+        for _ in 0..<8 {
+            var buf = [UInt8](repeating: 0, count: 65536)
+            let n = buf.withUnsafeMutableBytes { raw -> Int32 in
+                lara_fs_snapshot_list(fd, &al, raw.baseAddress, raw.count, 0)
+            }
+            if n < 0 { return (names, "fs_snapshot_list failed errno=\(errno)") }
+            if n == 0 { break }
+            var offset = 0
+            for _ in 0..<Int(n) {
+                guard offset + 4 <= buf.count else { break }
+                let length = buf.withUnsafeBytes {
+                    $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+                }
+                guard length >= 4, offset + Int(length) <= buf.count else { break }
+                let groupEnd = offset + Int(length)
+                var field = offset + 4
+                if field + 20 <= groupEnd {
+                    let common = buf.withUnsafeBytes {
+                        $0.loadUnaligned(fromByteOffset: field, as: UInt32.self)
+                    }
+                    field += 20
+                    if common & UInt32(ATTR_CMN_ERROR) != 0, field + 4 <= groupEnd {
+                        field += 4
+                    }
+                    if common & UInt32(ATTR_CMN_NAME) != 0, field + 8 <= groupEnd {
+                        let refOff = buf.withUnsafeBytes {
+                            $0.loadUnaligned(fromByteOffset: field, as: Int32.self)
+                        }
+                        let attrLen = buf.withUnsafeBytes {
+                            $0.loadUnaligned(fromByteOffset: field + 4, as: UInt32.self)
+                        }
+                        let start = field + Int(refOff)
+                        if start >= 0, start < buf.count {
+                            let maxLen = min(Int(attrLen), buf.count - start)
+                            let slice = buf[start..<(start + maxLen)]
+                            let name = String(decoding: slice, as: UTF8.self)
+                                .trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
+                            if !name.isEmpty && !names.contains(name) { names.append(name) }
+                        }
+                    }
+                }
+                offset = groupEnd
+            }
+        }
+        return (names, nil)
+    }
+
+    private func deleteAllSnapshots() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let before = laraDiskDiag.snapshot()?.freeBytes ?? 0
+            var deleted = 0
+            var failures: [String] = []
+            for path in apfsMountPaths() {
+                let listed = listSnapshots(at: path)
+                if let error = listed.error {
+                    failures.append("\(path): \(error)")
+                    continue
+                }
+                // Never delete the root snapshot that backs the sealed system
+                // volume; the kernel rejects it anyway.
+                let removable = listed.names.filter { !$0.hasPrefix("com.apple.os.update-") }
+                guard !removable.isEmpty else { continue }
+                let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY)
+                guard fd >= 0 else {
+                    failures.append("\(path): open failed errno=\(errno)")
+                    continue
+                }
+                defer { Darwin.close(fd) }
+                for name in removable {
+                    errno = 0
+                    let r = name.withCString { lara_fs_snapshot_delete(fd, $0, 0) }
+                    if r == 0 {
+                        deleted += 1
+                    } else {
+                        failures.append("\(path)/\(name): errno=\(errno) \(String(cString: strerror(errno)))")
+                    }
+                }
+            }
+            let after = laraDiskDiag.snapshot()?.freeBytes ?? before
+            let freed = max(0, after - before)
+            DispatchQueue.main.async {
+                var text = "Deleted \(deleted) snapshot(s)."
+                if freed > 0 {
+                    text += "\nFreed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file))."
+                }
+                if !failures.isEmpty {
+                    text += "\nFailed: " + failures.prefix(5).joined(separator: "\n")
+                }
+                msg = santandermsg(title: deleted > 0 || freed > 0 ? "Snapshot Cleanup Complete" : "No Snapshots Deleted", text: text)
+            }
+        }
+    }
+
     private func makereport() -> String {
         let iso = ISO8601DateFormatter()
         let started = model.scanStartedAt.map { iso.string(from: $0) } ?? "unknown"
@@ -1141,16 +1286,28 @@ struct santanderlargefilesview: View {
         lines.append("--------------")
         lines.append(contentsOf: snapshotlines())
         lines.append("")
-        lines.append("Protected Directory Probe (kernel VFS)")
-        lines.append("---------------------------------------")
-        if model.vfsProbes.isEmpty {
-            lines.append("  (no VFS probe results)")
+        lines.append("Storage Accounting")
+        lines.append("------------------")
+        if let snap = laraDiskDiag.snapshot() {
+            let used = snap.totalBytes - snap.freeBytes
+            lines.append("  Total: \(formatbytes(snap.totalBytes))")
+            lines.append("  Used (total - free): \(formatbytes(used))")
+            lines.append("  Free: \(formatbytes(snap.freeBytes))")
+            lines.append("  Available: \(formatbytes(snap.availBytes))")
+            lines.append("  Swap: \(formatbytes(snap.swapBytes)) (\(snap.swapFiles) files)")
+            let unaccountedAllocated = used - model.scannedAllocatedBytes
+            let unaccountedLogical = used - model.scannedLogicalBytes
+            lines.append("  Scanned allocated: \(formatbytes(model.scannedAllocatedBytes))")
+            lines.append("  Scanned logical: \(formatbytes(model.scannedLogicalBytes))")
+            lines.append("  Not accounted (used - scanned allocated): \(formatbytes(unaccountedAllocated))")
+            lines.append("  Not accounted (used - scanned logical): \(formatbytes(unaccountedLogical))")
         } else {
-            for probe in model.vfsProbes {
-                let suffix = probe.truncated ? " [truncated]" : ""
-                lines.append("  \(formatbytes(probe.bytes)) — \(probe.files) files — \(probe.path)\(suffix)")
-            }
+            lines.append("  (statfs unavailable)")
         }
+        lines.append("")
+        lines.append("Access")
+        lines.append("------")
+        lines.append("  uid=\(getuid()) euid=\(geteuid()) sandbox_escape=\(laramgr.shared.sbxready ? "yes" : "no") root_cred=\(geteuid() == 0 ? "yes" : "no")")
         lines.append("")
         lines.append("Items (sorted by size, largest first)")
         lines.append("--------------------------------------")
