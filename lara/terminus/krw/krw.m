@@ -378,6 +378,12 @@ static void KSLideLogToContext(void *opaque, const char *message) {
             .read = KRWSocketRead,
             .write = KRWSocketWrite,
         };
+    } else if (KRWHardwareMTEEnabled()) {
+        // ANE DMA paths on MTE hardware (A19+) corrupt or strip pointer tags
+        // and cause synchronous tag-check faults (ESR 0x96000011). Refuse
+        // the ANE-direct fallback; only the CPU-mediated socket carrier is
+        // safe.
+        _primitives = (KRWPrimitivePair){0};
     } else {
         _primitives = (KRWPrimitivePair){
             .read = KRWANEDirectRead,
@@ -851,6 +857,10 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     }
 
     if (![self supportsStableSocketCarrier]) {
+        if (KRWHardwareMTEEnabled()) {
+            return [self fail:@"MTE hardware requires the socket carrier; ANE-direct is unsafe"
+                             code:14 error:error];
+        }
         [self selectRuntimePrimitives];
         [self emit:@"KRW carrier selected: ANE"];
         return YES;
