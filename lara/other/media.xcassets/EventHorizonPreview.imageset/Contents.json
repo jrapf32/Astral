@@ -2,8 +2,19 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "EventHorizonPreview.png",
+      "filename": "EventHorizonLight.png",
       "scale": "1x"
+    },
+    {
+      "idiom": "universal",
+      "filename": "EventHorizonPreview.png",
+      "scale": "1x",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

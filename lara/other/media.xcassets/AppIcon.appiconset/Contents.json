@@ -2,9 +2,21 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "square.png",
+      "filename": "AppIconLight.png",
       "platform": "ios",
       "size": "1024x1024"
+    },
+    {
+      "idiom": "universal",
+      "filename": "square.png",
+      "platform": "ios",
+      "size": "1024x1024",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

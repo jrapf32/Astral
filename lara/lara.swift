@@ -111,6 +111,7 @@ struct lara: App {
                 IconThemeFixupView()
             }
             .modifier(AstralReleaseMonitor())
+            .modifier(AstralWelcomePresenter())
             .onAppear {
                 ds_set_kernel_backend(Int32(selectedKernelBackend.rawValue))
                 if !isunsupported() {

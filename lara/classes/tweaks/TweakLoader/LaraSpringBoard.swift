@@ -123,7 +123,7 @@ struct LaraSpringBoard: LaraEffectRunner {
             if let detail = mgr.rcLastError, !detail.isEmpty {
                 throw LoaderError("\(name): \(detail)")
             }
-            throw LoaderError("\(name) failed or was partial. Check Lara’s log.")
+            throw LoaderError("\(name) failed or was partial. Check Astral’s log.")
         }
     }
 }

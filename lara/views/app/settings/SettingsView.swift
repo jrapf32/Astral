@@ -42,6 +42,7 @@ enum logsdisplaymode: String, CaseIterable {
 }
 
 struct SettingsView: View {
+    @State private var replayWelcome = false
     @AppStorage("astral.theme") private var theme = "System"
     @AppStorage("astral.accent") private var accent = "Violet"
     @State private var appIcon = AstralIcon.current
@@ -74,6 +75,10 @@ struct SettingsView: View {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
                     AppInfoCell(icon: Image(appIcon.preview))
                     AstralReleaseStatus()
+                    Button { replayWelcome = true } label: {
+                        AstralRow("Replay Welcome", "sparkles", detail: "Personalize Astral again")
+                    }
+                    .buttonStyle(.plain)
                     NavigationLink {
                         AstralIconPicker(selected: $appIcon)
                     } label: {
@@ -327,6 +332,9 @@ struct SettingsView: View {
             }
             .astralSurface()
             .navigationTitle("Settings")
+            .fullScreenCover(isPresented: $replayWelcome, onDismiss: { appIcon = AstralIcon.current }) {
+                AstralWelcome { replayWelcome = false }
+            }
             .astralSearch()
             .fileImporter(isPresented: $showkcacheimport, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 switch result {
@@ -409,7 +417,7 @@ struct SettingsView: View {
 }
 
 
-private enum AstralIcon: String, CaseIterable {
+enum AstralIcon: String, CaseIterable {
     case star = "AppIcon"
     case horizon = "EventHorizon"
     case polaris = "Polaris"
@@ -446,11 +454,7 @@ private struct AstralIconPicker: View {
                         choose(icon)
                     } label: {
                         HStack(spacing: 14) {
-                            Image(icon.preview)
-                                .resizable()
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                                .accessibilityHidden(true)
+                            AstralIconPair(icon: icon)
                             VStack(alignment: .leading) {
                                 Text(icon.title).foregroundStyle(.primary)
                                 if icon == .star {
@@ -475,6 +479,8 @@ private struct AstralIconPicker: View {
             } footer: {
                 if !UIApplication.shared.supportsAlternateIcons {
                     Text("Alternate icons are unavailable in this installation of Astral.")
+                } else {
+                    Text("Each design includes light and dark artwork. Your Home Screen icon appearance controls which version is shown on supported devices.")
                 }
             }
         }
@@ -527,7 +533,7 @@ enum AstralPalette {
     }
 }
 
-private struct AstralSwatches: View {
+struct AstralSwatches: View {
     @AppStorage("astral.lastCustomAccent") private var custom = "#8B5CF6"
     @State private var editing = false
     @Binding var selection: String

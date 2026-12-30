@@ -2,9 +2,21 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "EventHorizon.png",
+      "filename": "EventHorizonLight.png",
       "platform": "ios",
       "size": "1024x1024"
+    },
+    {
+      "idiom": "universal",
+      "filename": "EventHorizon.png",
+      "platform": "ios",
+      "size": "1024x1024",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

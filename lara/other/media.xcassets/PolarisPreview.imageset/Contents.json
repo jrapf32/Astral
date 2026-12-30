@@ -2,8 +2,19 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "PolarisPreview.png",
+      "filename": "PolarisLight.png",
       "scale": "1x"
+    },
+    {
+      "idiom": "universal",
+      "filename": "PolarisPreview.png",
+      "scale": "1x",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

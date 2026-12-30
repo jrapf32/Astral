@@ -2,8 +2,19 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "OrbitalAPreview.png",
+      "filename": "OrbitalALight.png",
       "scale": "1x"
+    },
+    {
+      "idiom": "universal",
+      "filename": "OrbitalAPreview.png",
+      "scale": "1x",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

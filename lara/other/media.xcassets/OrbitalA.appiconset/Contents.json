@@ -2,9 +2,21 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "OrbitalA.png",
+      "filename": "OrbitalALight.png",
       "platform": "ios",
       "size": "1024x1024"
+    },
+    {
+      "idiom": "universal",
+      "filename": "OrbitalA.png",
+      "platform": "ios",
+      "size": "1024x1024",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

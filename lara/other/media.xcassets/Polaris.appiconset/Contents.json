@@ -2,9 +2,21 @@
   "images": [
     {
       "idiom": "universal",
-      "filename": "Polaris.png",
+      "filename": "PolarisLight.png",
       "platform": "ios",
       "size": "1024x1024"
+    },
+    {
+      "idiom": "universal",
+      "filename": "Polaris.png",
+      "platform": "ios",
+      "size": "1024x1024",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
     }
   ],
   "info": {

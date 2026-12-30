@@ -347,7 +347,7 @@ final class LaraTweakHost: TweakHost {
                 guard let target, runner.target === target else { throw Self.offline }
                 if let key = step.key {
                     guard read(key) == before[key], let value = after[key] else {
-                        throw LoaderError("A Lara preference changed during apply. Try again.")
+                        throw LoaderError("A Astral preference changed during apply. Try again.")
                     }
                     // Effects read sibling layout preferences (e.g. the shape
                     // radius reads the current scale), so publish all changed
@@ -364,7 +364,7 @@ final class LaraTweakHost: TweakHost {
                 guard runner.target === target else { throw Self.offline }
             }
             for key in Preference.allCases where read(key) != expected[key] {
-                throw LoaderError("A Lara preference changed during apply.")
+                throw LoaderError("A Astral preference changed during apply.")
             }
             if steps.contains(where: { $0.key == .theme }), selection != selectedTheme {
                 throw LoaderError("SnowBoard Lite selection changed during apply.")
@@ -388,13 +388,13 @@ final class LaraTweakHost: TweakHost {
         lastTarget = target
     }
 
-    private static let offline = LoaderError("SpringBoard RemoteCall is unavailable. Initialize it on Lara’s first tab (wrench icon), then reapply.")
+    private static let offline = LoaderError("SpringBoard RemoteCall is unavailable. Initialize it on Astral’s first tab (wrench icon), then reapply.")
 
     func makeRollback(for snapshot: HostSnapshot) -> @MainActor () async throws -> Void {
         let ticket = Rollback()
         pending = ticket
         return {
-            guard let restore = ticket.restore else { throw LoaderError("Missing Lara rollback.") }
+            guard let restore = ticket.restore else { throw LoaderError("Missing Astral rollback.") }
             ticket.restore = nil
             try await restore()
         }
