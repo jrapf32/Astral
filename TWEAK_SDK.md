@@ -15,8 +15,8 @@ When a tweak needs new runtime code, use the Custom Tweak SDK below instead.
 A custom tweak is a single Swift definition plus a run closure. The UI, persistence,
 RemoteCall handling, and apply/cleanup lifecycle are provided automatically.
 
-1. Add a Swift file under `lara/classes/tweaks/Custom/` (or anywhere under
-   `lara/`; Xcode includes synchronized files automatically).
+1. Add a Swift file under `astral/classes/tweaks/Custom/` (or anywhere under
+   `astral/`; Xcode includes synchronized files automatically).
 2. Define a `LaraTweakDefinition`:
 
 ```swift
@@ -43,7 +43,7 @@ enum MyTweak {
         let amount = context.double("amount", default: 1.0)
         try await context.springBoard { proc in
             // `proc` is the existing SpringBoard RemoteCall session.
-            // Call your C helper (bridged in lara-Bridging-Header.h) or the
+            // Call your C helper (bridged in astral-Bridging-Header.h) or the
             // existing r_* helpers here.
             return my_tweak_apply(amount)
         }
@@ -51,7 +51,7 @@ enum MyTweak {
 }
 ```
 
-3. Register it in `lara/classes/tweaks/LaraCustomTweaks.swift`:
+3. Register it in `astral/classes/tweaks/LaraCustomTweaks.swift`:
 
 ```swift
 enum LaraCustomTweaks {
@@ -108,7 +108,7 @@ helpers. The optional `accessory` view is rendered below them; see
 ### Notes for C/Objective-C helpers
 
 - Keep all UIKit/SpringBoard work inside the `springBoard` closure.
-- Add `bool my_tweak_apply(...)` declarations to `lara-Bridging-Header.h`.
+- Add `bool my_tweak_apply(...)` declarations to `astral-Bridging-Header.h`.
 - Return `false` (or throw) on failure; the host logs the error under the tweak.
 - Long-running or animation effects should install keyed animations/views that can
   be removed using `context.enabled == false`.

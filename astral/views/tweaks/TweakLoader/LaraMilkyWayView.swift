@@ -5,7 +5,7 @@ struct LaraMilkyWayAccessory: View {
         NavigationLink {
             LaraMilkyWayAppPicker()
         } label: {
-            AstralRow("Open App in Window", "macwindow.badge.plus", .teal,
+            AstralRow("Open App in Window", "macwindow.badge.plus",
                       detail: "Choose an installed app or bundle ID")
         }
     }

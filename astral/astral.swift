@@ -1,5 +1,5 @@
 //
-//  lara.swift
+//  astral.swift
 //  lara
 //
 //  Created by ruter on 23.03.26.
@@ -16,7 +16,7 @@ let g_isunsupported: Bool = isunsupported()
 var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
 
 @main
-struct lara: App {
+struct AstralApp: App {
     @UIApplicationDelegateAdaptor(LaraAppDelegate.self) private var appDelegate
     @StateObject private var mgr = laramgr.shared
     @StateObject private var iconthememgr = IconThemeManager.shared

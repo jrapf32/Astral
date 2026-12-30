@@ -116,4 +116,4 @@ Astral uses DarkSword on supported earlier releases and Terminus on supported iO
 
 ## License
 
-Astral is distributed under the [GNU Affero General Public License v3](LICENSE). See the separate notices for [ios-cylinder](LICENSE_ios_cylinder_AGPL-3.0.txt), [Cylinder](LICENSE-Cylinder), [Lua](LICENSE-Lua), and [other bundled components](lara/licenses).
+Astral is distributed under the [GNU Affero General Public License v3](LICENSE). See the separate notices for [ios-cylinder](LICENSE_ios_cylinder_AGPL-3.0.txt), [Cylinder](LICENSE-Cylinder), [Lua](LICENSE-Lua), and [other bundled components](astral/licenses).

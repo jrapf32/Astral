@@ -51,9 +51,9 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: lara-ipa
+          name: astral-ipa
           path: |
-            build/lara.ipa
+            build/astral.ipa
             build/xcodebuild.log
 
       - name: upload release ipa
@@ -61,7 +61,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-ipa
-          path: build/lara.ipa
+          path: build/astral.ipa
 
 
   release:
@@ -117,4 +117,4 @@ jobs:
             --notes-file release_notes.txt \
             --prerelease
       
-          gh release upload nightly build/lara.ipa --clobber
+          gh release upload nightly build/astral.ipa --clobber

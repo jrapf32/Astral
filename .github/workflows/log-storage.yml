@@ -3,7 +3,7 @@ on:
   push:
     branches: [terminus-ios27]
     paths:
-      - lara/classes/BoundedLogFile.swift
+      - astral/classes/BoundedLogFile.swift
       - Tests/LogStorageTests.swift
       - .github/workflows/log-storage.yml
 permissions:
@@ -18,5 +18,5 @@ jobs:
           persist-credentials: false
       - name: Test log size limits and rotation in a temporary directory
         run: |
-          swiftc -parse-as-library lara/classes/BoundedLogFile.swift Tests/LogStorageTests.swift -o "$RUNNER_TEMP/log-tests"
+          swiftc -parse-as-library astral/classes/BoundedLogFile.swift Tests/LogStorageTests.swift -o "$RUNNER_TEMP/log-tests"
           "$RUNNER_TEMP/log-tests"
