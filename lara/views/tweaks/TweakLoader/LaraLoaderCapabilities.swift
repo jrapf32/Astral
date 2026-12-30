@@ -109,6 +109,8 @@ struct LaraLoaderCapabilities: View {
             setting(.hideLabels, "Home labels")
         }
 
+        LaraCustomTweaksSection()
+
         Section {
             effect("Gravity Lite", enabled: host?.gravity != nil)
             effect("Snow", enabled: host?.plugins.snow != nil)
