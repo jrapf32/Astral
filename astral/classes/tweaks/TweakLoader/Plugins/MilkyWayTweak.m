@@ -34,6 +34,10 @@
 #define MW_RESIZE_TOP        4
 #define MW_RESIZE_BOTTOM     8
 
+// Splits are temporarily disabled while the native switcher card integration is
+// stabilized. Windowed/floating apps keep working normally.
+#define MW_SPLITS_ENABLED    0
+
 typedef struct {
     double x, y, w, h;
 } MWCGRect;
@@ -171,8 +175,12 @@ static uint64_t g_splitCardView = 0;
 static uint64_t g_splitCardTap = 0;
 static uint64_t g_splitHiddenCards[8] = {0};
 static int g_splitHiddenCardCount = 0;
-static uint64_t g_splitSnapshotA = 0;
-static uint64_t g_splitSnapshotB = 0;
+static uint64_t g_splitInjectedLayout = 0;
+static char g_splitLayoutKey[1024] = {0};
+static double g_lastSplitInjectAttempt = 0;
+static int g_splitInjectAttempts = 0;
+static uint64_t g_splitNativeCard = 0;
+static bool g_switcherClosingAfterSplit = false;
 static bool g_switcherHidWindows = false;
 static bool g_switcherRestorePending = false;
 static double g_switcherRestoreAt = 0;
@@ -194,6 +202,7 @@ static char g_splitPickScene[256] = {0};
 static int g_windowLevelClock = 0;
 static void mw_update_split_group(void);
 static MWWindow *mw_window_for_bundle(const char *bundleID);
+static void mw_frontmost_bundle(char *out, size_t cap);
 static void mw_layout_window_geometry(MWWindow *win);
 static void mw_update_layers(MWWindow *win, bool force);
 
@@ -1409,6 +1418,24 @@ static void mw_dismiss_switcher(void)
     r_msg2_main(sw, sel, home, 1, 1, 0);
 }
 
+static void mw_press_home_forced(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return;
+    static const char *sels[] = {
+        "_simulateHomeButtonPress",
+        "_simulateHomeButtonPressWithCompletion:",
+        "_handleGotoHomeScreenShortcut:",
+        "_handleHomeButton", NULL
+    };
+    for (int i = 0; sels[i]; i++) {
+        if (!r_responds_main(app, sels[i])) continue;
+        r_msg2_main(app, sels[i], 0, 0, 0, 0);
+        return;
+    }
+}
+
 static bool mw_layout_bundle_and_scene(uint64_t layout, char *bundleOut, size_t bundleCap,
                                        char *sceneOut, size_t sceneCap)
 {
@@ -1621,6 +1648,10 @@ static bool mw_device_is_landscape(void)
 static bool mw_switcher_open_split(const char *sourceBundle, const char *sourceScene,
                                    const char *targetBundle, const char *targetScene)
 {
+#if !MW_SPLITS_ENABLED
+    (void)sourceBundle; (void)sourceScene; (void)targetBundle; (void)targetScene;
+    return false;
+#else
     if (!sourceBundle || !sourceBundle[0] || !targetBundle || !targetBundle[0] ||
         strcmp(sourceBundle, targetBundle) == 0) return false;
     bool landscape = mw_device_is_landscape();
@@ -1636,10 +1667,20 @@ static bool mw_switcher_open_split(const char *sourceBundle, const char *sourceS
            sourceBundle, targetBundle, landscape ? "vertical" : "horizontal",
            first, second);
     return first || second;
+#endif
 }
 
 static void mw_update_split_group(void)
 {
+#if !MW_SPLITS_ENABLED
+    g_splitActive = false;
+    g_splitLandscape = false;
+    g_splitBundleA[0] = '\0';
+    g_splitBundleB[0] = '\0';
+    g_splitSceneA[0] = '\0';
+    g_splitSceneB[0] = '\0';
+    return;
+#else
     bool found = false;
     bool landscape = false;
     char ba[192] = {0}, bb[192] = {0}, sa[256] = {0}, sb[256] = {0};
@@ -1679,6 +1720,7 @@ static void mw_update_split_group(void)
         g_splitSceneA[0] = '\0';
         g_splitSceneB[0] = '\0';
     }
+#endif
 }
 
 static void mw_app_display_name(const char *bundle, char *out, size_t cap)
@@ -1746,98 +1788,285 @@ static uint64_t mw_card_label(const char *text, MWCGRect frame, double fontSize,
     return label;
 }
 
-static void mw_switcher_add_split_pane(uint64_t card, MWCGRect frame,
-                                       const char *bundle, MWColor color,
-                                       uint64_t snapshot)
-{
-    uint64_t pane = mw_new_view_frame("UIView", frame);
-    if (!pane) return;
-    uint64_t bg = mw_new_color(color);
-    if (bg) {
-        mw_set_object(pane, "setBackgroundColor:", bg);
-        mw_release(bg);
-    }
-    mw_set_bool(pane, "setClipsToBounds:", true);
-    mw_set_bool(pane, "setUserInteractionEnabled:", false);
-    uint64_t layer = mw_msg_object(pane, "layer");
-    if (layer) mw_set_double(layer, "setCornerRadius:", 16.0);
-    r_msg2_main(card, "addSubview:", pane, 0, 0, 0);
+// ---- Native split card injection ------------------------------------------
+// MilkyWay's split panes are hosted in custom windows, so SpringBoard never
+// knows they belong together. Build a real multi-item SBAppLayout (role 1 +
+// role 2) and feed it into SBMainSwitcherControllerCoordinator's model. The
+// native switcher then creates the card, live previews and grid placement; we
+// only hide the two standalone cards and intercept the native card's tap to
+// restore our windows.
 
-    if (r_is_objc_ptr(snapshot)) {
-        mw_set_rect(snapshot, "setFrame:", (MWCGRect){0, 0, frame.w, frame.h});
-        mw_set_int(snapshot, "setAutoresizingMask:", 18);
-        r_msg2_main(pane, "addSubview:", snapshot, 0, 0, 0);
-        mw_release(pane);
+static uint64_t mw_switcher_coordinator(void)
+{
+    uint64_t cls = r_class("SBMainSwitcherControllerCoordinator");
+    if (!cls || !r_responds_main(cls, "sharedInstance")) return 0;
+    return r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+}
+
+static bool mw_layout_contains_bundle(uint64_t layout, const char *bundle)
+{
+    if (!r_is_objc_ptr(layout) || !bundle || !bundle[0]) return false;
+    if (!r_responds_main(layout, "allItems")) return false;
+    uint64_t items = mw_msg_retained(layout, "allItems");
+    if (!r_is_objc_ptr(items)) return false;
+    int n = mw_collection_count(items);
+    bool found = false;
+    for (int i = 0; i < n && !found; i++) {
+        uint64_t item = mw_array_object(items, i);
+        if (!r_is_objc_ptr(item)) continue;
+        uint64_t bid = mw_msg_object(item, "bundleIdentifier");
+        char b[192] = {0};
+        if (mw_read_string(bid, b, sizeof(b)) && strcmp(b, bundle) == 0)
+            found = true;
+    }
+    mw_release(items);
+    return found;
+}
+
+static bool mw_layout_is_split(uint64_t layout)
+{
+    if (!r_is_objc_ptr(layout)) return false;
+    if (r_is_objc_ptr(g_splitInjectedLayout) && layout == g_splitInjectedLayout)
+        return true;
+    if (!g_splitActive || !g_splitBundleA[0] || !g_splitBundleB[0]) return false;
+    return mw_layout_contains_bundle(layout, g_splitBundleA) &&
+           mw_layout_contains_bundle(layout, g_splitBundleB);
+}
+
+static bool mw_display_item_matches_window(uint64_t item, MWWindow *win)
+{
+    if (!r_is_objc_ptr(item) || !win) return false;
+    char uid[256] = {0};
+    uint64_t uidObj = mw_msg_object(item, "uniqueIdentifier");
+    if (!mw_read_string(uidObj, uid, sizeof(uid)) || !uid[0]) return false;
+    if (win->sceneID[0] && strcmp(uid, win->sceneID) == 0) return true;
+    if (!win->scene) return false;
+    static const char *sels[] = { "identifier", "persistentIdentifier", NULL };
+    for (int i = 0; sels[i]; i++) {
+        if (!r_responds_main(win->scene, sels[i])) continue;
+        char sid[256] = {0};
+        uint64_t obj = mw_msg_object(win->scene, sels[i]);
+        if (!mw_read_string(obj, sid, sizeof(sid)) || !sid[0]) continue;
+        if (strcmp(uid, sid) == 0 || strstr(uid, sid) || strstr(sid, uid))
+            return true;
+    }
+    return false;
+}
+
+static bool mw_window_scene_identifier(MWWindow *win, char *out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!win) return false;
+    if (win->sceneID[0]) {
+        snprintf(out, cap, "%s", win->sceneID);
+        return true;
+    }
+    if (!win->scene) return false;
+    static const char *sels[] = { "persistentIdentifier", "identifier", NULL };
+    for (int i = 0; sels[i]; i++) {
+        if (!r_responds_main(win->scene, sels[i])) continue;
+        char sid[256] = {0};
+        uint64_t obj = mw_msg_object(win->scene, sels[i]);
+        if (mw_read_string(obj, sid, sizeof(sid)) && sid[0]) {
+            snprintf(out, cap, "%s", sid);
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t mw_native_item_for_bundle(const char *bundle, uint64_t *layoutOut)
+{
+    if (layoutOut) *layoutOut = 0;
+    if (!bundle || !bundle[0]) return 0;
+    uint64_t coord = mw_switcher_coordinator();
+    if (!coord) return 0;
+    uint64_t layouts = mw_msg_retained(coord, "recentAppLayouts");
+    if (!r_is_objc_ptr(layouts)) return 0;
+    uint64_t firstItem = 0, firstLayout = 0;
+    uint64_t bestItem = 0, bestLayout = 0;
+    int n = mw_collection_count(layouts);
+    for (int i = 0; i < n && !bestItem; i++) {
+        uint64_t layout = mw_array_object(layouts, i);
+        if (!r_is_objc_ptr(layout) || layout == g_splitInjectedLayout) continue;
+        uint64_t items = mw_msg_retained(layout, "allItems");
+        if (!r_is_objc_ptr(items)) continue;
+        int m = mw_collection_count(items);
+        for (int j = 0; j < m; j++) {
+            uint64_t item = mw_array_object(items, j);
+            if (!r_is_objc_ptr(item)) continue;
+            uint64_t bidObj = mw_msg_object(item, "bundleIdentifier");
+            char bid[192] = {0};
+            if (!mw_read_string(bidObj, bid, sizeof(bid)) || strcmp(bid, bundle) != 0)
+                continue;
+            if (!firstItem) {
+                firstItem = mw_retain(item);
+                firstLayout = mw_retain(layout);
+            }
+            if (mw_display_item_matches_window(item, mw_window_for_bundle(bundle))) {
+                bestItem = mw_retain(item);
+                bestLayout = mw_retain(layout);
+                break;
+            }
+        }
+        mw_release(items);
+    }
+    mw_release(layouts);
+    if (bestItem) {
+        mw_release(firstItem);
+        mw_release(firstLayout);
+        if (layoutOut) *layoutOut = bestLayout; else mw_release(bestLayout);
+        return bestItem;
+    }
+    if (layoutOut) *layoutOut = firstLayout; else mw_release(firstLayout);
+    return firstItem;
+}
+
+static uint64_t mw_make_display_item(const char *bundle, const char *sceneID)
+{
+    if (!bundle || !bundle[0]) return 0;
+    uint64_t cls = r_class("SBDisplayItem");
+    if (!cls) return 0;
+    uint64_t bid = mw_temp_nsstring(bundle);
+    uint64_t sid = mw_temp_nsstring(sceneID && sceneID[0] ? sceneID : bundle);
+    uint64_t item = 0;
+    if (r_responds_main(cls, "applicationDisplayItemWithBundleIdentifier:sceneIdentifier:")) {
+        item = r_msg2_main(cls, "applicationDisplayItemWithBundleIdentifier:sceneIdentifier:",
+                           bid, sid, 0, 0);
+    }
+    if (!r_is_objc_ptr(item) && r_responds_main(cls, "displayItemWithType:bundleIdentifier:uniqueIdentifier:")) {
+        item = r_msg2_main(cls, "displayItemWithType:bundleIdentifier:uniqueIdentifier:",
+                           0, bid, sid, 0);
+    }
+    if (r_is_objc_ptr(item)) mw_retain(item);
+    if (bid) mw_release(bid);
+    if (sid) mw_release(sid);
+    return item;
+}
+
+static uint64_t mw_make_split_layout(void)
+{
+    uint64_t layoutA = 0, layoutB = 0;
+    uint64_t itemA = mw_native_item_for_bundle(g_splitBundleA, &layoutA);
+    uint64_t itemB = mw_native_item_for_bundle(g_splitBundleB, &layoutB);
+    if (!r_is_objc_ptr(itemA)) {
+        char sid[256] = {0};
+        mw_window_scene_identifier(mw_window_for_bundle(g_splitBundleA), sid, sizeof(sid));
+        itemA = mw_make_display_item(g_splitBundleA, sid);
+    }
+    if (!r_is_objc_ptr(itemB)) {
+        char sid[256] = {0};
+        mw_window_scene_identifier(mw_window_for_bundle(g_splitBundleB), sid, sizeof(sid));
+        itemB = mw_make_display_item(g_splitBundleB, sid);
+    }
+    uint64_t layout = 0;
+    if (r_is_objc_ptr(itemA) && r_is_objc_ptr(itemB)) {
+        if (r_is_objc_ptr(layoutA) &&
+            r_responds_main(layoutA, "appLayoutByInsertingItem:inLayoutRole:")) {
+            uint64_t cand = r_msg2_main(layoutA, "appLayoutByInsertingItem:inLayoutRole:",
+                                        itemB, 2, 0, 0);
+            if (r_is_objc_ptr(cand) &&
+                mw_layout_contains_bundle(cand, g_splitBundleA) &&
+                mw_layout_contains_bundle(cand, g_splitBundleB)) {
+                layout = mw_retain(cand);
+            }
+        }
+        if (!layout) {
+            uint64_t dictCls = r_class("NSMutableDictionary");
+            uint64_t dict = dictCls
+                ? r_msg2_main(r_msg2_main(dictCls, "alloc", 0, 0, 0, 0), "init", 0, 0, 0, 0)
+                : 0;
+            uint64_t numCls = r_class("NSNumber");
+            if (r_is_objc_ptr(dict) && numCls) {
+                uint64_t one = r_msg2_main(r_msg2_main(numCls, "alloc", 0, 0, 0, 0), "initWithInteger:", 1, 0, 0, 0);
+                uint64_t two = r_msg2_main(r_msg2_main(numCls, "alloc", 0, 0, 0, 0), "initWithInteger:", 2, 0, 0, 0);
+                if (r_is_objc_ptr(one)) r_msg2_main(dict, "setObject:forKey:", itemA, one, 0, 0);
+                if (r_is_objc_ptr(two)) r_msg2_main(dict, "setObject:forKey:", itemB, two, 0, 0);
+                if (one) mw_release(one);
+                if (two) mw_release(two);
+
+                uint64_t cls = r_class("SBAppLayout");
+                if (cls) {
+                    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+                    if (alloc) {
+                        uint64_t obj = r_msg2_main(alloc,
+                            "initWithItemsForLayoutRoles:environment:hidden:preferredDisplayOrdinal:",
+                            dict, 1, 0, 0);
+                        if (r_is_objc_ptr(obj)) layout = obj;
+                    }
+                    if (!layout) {
+                        alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+                        if (alloc) {
+                            uint64_t obj = r_msg2_main(alloc,
+                                "initWithItemsForLayoutRoles:environment:preferredDisplayOrdinal:",
+                                dict, 1, 0, 0);
+                            if (r_is_objc_ptr(obj)) layout = obj;
+                        }
+                    }
+                }
+            }
+            if (r_is_objc_ptr(dict)) mw_release(dict);
+        }
+    }
+    if (itemA) mw_release(itemA);
+    if (itemB) mw_release(itemB);
+    if (layoutA) mw_release(layoutA);
+    if (layoutB) mw_release(layoutB);
+    if (r_is_objc_ptr(layout)) {
+        mw_log("native split layout created %s + %s type=%lld split=%d",
+               g_splitBundleA, g_splitBundleB,
+               (long long)mw_msg_u64(layout, "type"),
+               mw_msg_bool(layout, "isSplitConfiguration") ? 1 : 0);
+    }
+    return layout;
+}
+
+static bool mw_split_layout_in_model(void)
+{
+    if (!r_is_objc_ptr(g_splitInjectedLayout)) return false;
+    uint64_t coord = mw_switcher_coordinator();
+    if (!coord) return false;
+    uint64_t layouts = mw_msg_retained(coord, "recentAppLayouts");
+    if (!r_is_objc_ptr(layouts)) return false;
+    bool found = false;
+    int n = mw_collection_count(layouts);
+    for (int i = 0; i < n; i++) {
+        uint64_t layout = mw_array_object(layouts, i);
+        if (!r_is_objc_ptr(layout)) continue;
+        if (layout == g_splitInjectedLayout) { found = true; break; }
+        if (r_responds_main(layout, "isEqual:") &&
+            (r_msg2_main(layout, "isEqual:", g_splitInjectedLayout, 0, 0, 0) & 0xff)) {
+            found = true;
+            break;
+        }
+    }
+    mw_release(layouts);
+    return found;
+}
+
+static void mw_remove_injected_split_layout(void)
+{
+    if (!r_is_objc_ptr(g_splitInjectedLayout)) {
+        g_splitLayoutKey[0] = '\0';
+        g_splitInjectAttempts = 0;
         return;
     }
-
-    uint64_t image = mw_app_icon_image(bundle);
-    if (image) {
-        uint64_t ivCls = r_class("UIImageView");
-        uint64_t alloc = ivCls ? r_msg2_main(ivCls, "alloc", 0, 0, 0, 0) : 0;
-        uint64_t iv = alloc ? r_msg2_main(alloc, "initWithImage:", image, 0, 0, 0) : 0;
-        if (r_is_objc_ptr(iv)) {
-            double side = fmin(96.0, frame.w * 0.32);
-            if (side < 48.0) side = 48.0;
-            mw_set_rect(iv, "setFrame:", (MWCGRect){
-                (frame.w - side) / 2.0,
-                fmax(18.0, (frame.h - side) / 2.0 - 22.0),
-                side, side
-            });
-            mw_set_int(iv, "setContentMode:", 1);
-            r_msg2_main(pane, "addSubview:", iv, 0, 0, 0);
-            mw_release(iv);
-        }
-        mw_release(image);
+    uint64_t coord = mw_switcher_coordinator();
+    if (coord) {
+        uint64_t model = 0;
+        if (r_responds_main(coord, "_recentAppLayoutsController"))
+            model = r_msg2_main(coord, "_recentAppLayoutsController", 0, 0, 0, 0);
+        if (r_is_objc_ptr(model) && r_responds_main(model, "remove:"))
+            r_msg2_main(model, "remove:", g_splitInjectedLayout, 0, 0, 0);
+        if (r_responds_main(coord, "_notifySwitcherControllersAppLayoutsDidChange"))
+            r_msg2_main(coord, "_notifySwitcherControllersAppLayoutsDidChange", 0, 0, 0, 0);
     }
-
-    char display[256] = {0};
-    mw_app_display_name(bundle, display, sizeof(display));
-    double labelH = 34.0;
-    uint64_t label = mw_card_label(display, (MWCGRect){10, frame.h - labelH - 10, frame.w - 20, labelH},
-                                   17.0, true, (MWColor){1.0, 1.0, 1.0, 0.95});
-    if (label) {
-        r_msg2_main(pane, "addSubview:", label, 0, 0, 0);
-        mw_release(label);
-    }
-    mw_release(pane);
-}
-
-static uint64_t mw_take_split_window_snapshot(MWWindow *win)
-{
-    if (!win || !win->used) return 0;
-    uint64_t views[3] = { win->mainView, win->container, win->window };
-    for (int i = 0; i < 3; i++) {
-        uint64_t view = views[i];
-        if (!r_is_objc_ptr(view) || !r_responds_main(view, "snapshotViewAfterScreenUpdates:"))
-            continue;
-        uint64_t snap = r_msg2_main(view, "snapshotViewAfterScreenUpdates:", 0, 0, 0, 0);
-        if (!r_is_objc_ptr(snap))
-            snap = r_msg2_main(view, "snapshotViewAfterScreenUpdates:", 1, 0, 0, 0);
-        if (r_is_objc_ptr(snap)) {
-            r_msg2_main(snap, "retain", 0, 0, 0, 0);
-            return snap;
-        }
-    }
-    return 0;
-}
-
-static void mw_release_split_snapshots(void)
-{
-    if (r_is_objc_ptr(g_splitSnapshotA)) mw_release(g_splitSnapshotA);
-    if (r_is_objc_ptr(g_splitSnapshotB)) mw_release(g_splitSnapshotB);
-    g_splitSnapshotA = 0;
-    g_splitSnapshotB = 0;
-}
-
-static void mw_capture_split_snapshots(void)
-{
-    mw_release_split_snapshots();
-    if (!g_splitActive) return;
-    MWWindow *a = mw_window_for_bundle(g_splitBundleA);
-    MWWindow *b = mw_window_for_bundle(g_splitBundleB);
-    if (a) g_splitSnapshotA = mw_take_split_window_snapshot(a);
-    if (b) g_splitSnapshotB = mw_take_split_window_snapshot(b);
+    mw_release(g_splitInjectedLayout);
+    g_splitInjectedLayout = 0;
+    g_splitLayoutKey[0] = '\0';
+    g_splitInjectAttempts = 0;
+    mw_log("removed injected split layout");
 }
 
 static void mw_restore_split_hidden_cards(void)
@@ -1853,114 +2082,6 @@ static void mw_restore_split_hidden_cards(void)
     g_splitHiddenCardCount = 0;
 }
 
-static void mw_switcher_clear_split_card(void)
-{
-    if (r_is_objc_ptr(g_splitCardView)) {
-        r_msg2_main(g_splitCardView, "removeFromSuperview", 0, 0, 0, 0);
-        mw_release(g_splitCardView);
-    }
-    if (r_is_objc_ptr(g_splitCardTap)) mw_release(g_splitCardTap);
-    if (r_is_objc_ptr(g_splitCardWindow)) {
-        if (g_splitCardOwnWindow)
-            mw_set_bool(g_splitCardWindow, "setHidden:", true);
-        mw_release(g_splitCardWindow);
-    }
-    mw_restore_split_hidden_cards();
-    mw_release_split_snapshots();
-    g_splitCardWindow = 0;
-    g_splitCardOwnWindow = false;
-    g_splitCardView = 0;
-    g_splitCardTap = 0;
-}
-
-static uint64_t mw_ca_number(double value)
-{
-    uint64_t cls = r_class("NSNumber");
-    if (!cls) return 0;
-    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
-    if (!alloc) return 0;
-    return r_msg2_main_raw(alloc, "initWithDouble:", &value, sizeof(value),
-                           NULL, 0, NULL, 0, NULL, 0);
-}
-
-static void mw_animate_split_card_in(uint64_t card)
-{
-    if (!r_is_objc_ptr(card)) return;
-    uint64_t layer = mw_msg_object(card, "layer");
-    uint64_t caCls = r_class("CABasicAnimation");
-    if (!r_is_objc_ptr(layer) || !caCls) return;
-    uint64_t opacityKey = r_cfstr("opacity");
-    uint64_t scaleKey = r_cfstr("transform.scale");
-    uint64_t opacity = opacityKey
-        ? r_msg2_main(caCls, "animationWithKeyPath:", opacityKey, 0, 0, 0) : 0;
-    if (r_is_objc_ptr(opacity)) {
-        uint64_t from = mw_ca_number(0.0);
-        uint64_t to = mw_ca_number(1.0);
-        if (from && to) {
-            mw_set_object(opacity, "setFromValue:", from);
-            mw_set_object(opacity, "setToValue:", to);
-            mw_set_double(opacity, "setDuration:", 0.22);
-            uint64_t timingCls = r_class("CAMediaTimingFunction");
-            uint64_t ease = r_cfstr("easeOut");
-            uint64_t timing = timingCls && ease
-                ? r_msg2_main(timingCls, "functionWithName:", ease, 0, 0, 0) : 0;
-            if (ease) r_release(ease);
-            if (r_is_objc_ptr(timing)) mw_set_object(opacity, "setTimingFunction:", timing);
-            uint64_t key = r_nsstr_retained("laraSplitCardOpacity");
-            if (key) {
-                r_msg2_main(layer, "addAnimation:forKey:", opacity, key, 0, 0);
-                mw_release(key);
-            }
-        }
-        if (from) mw_release(from);
-        if (to) mw_release(to);
-    }
-    uint64_t scale = scaleKey
-        ? r_msg2_main(caCls, "animationWithKeyPath:", scaleKey, 0, 0, 0) : 0;
-    if (r_is_objc_ptr(scale)) {
-        uint64_t from = mw_ca_number(0.78);
-        uint64_t to = mw_ca_number(1.0);
-        if (from && to) {
-            mw_set_object(scale, "setFromValue:", from);
-            mw_set_object(scale, "setToValue:", to);
-            mw_set_double(scale, "setDuration:", 0.34);
-            uint64_t timingCls = r_class("CAMediaTimingFunction");
-            uint64_t ease = r_cfstr("easeOut");
-            uint64_t timing = timingCls && ease
-                ? r_msg2_main(timingCls, "functionWithName:", ease, 0, 0, 0) : 0;
-            if (ease) r_release(ease);
-            if (r_is_objc_ptr(timing)) mw_set_object(scale, "setTimingFunction:", timing);
-            uint64_t key = r_nsstr_retained("laraSplitCardScale");
-            if (key) {
-                r_msg2_main(layer, "addAnimation:forKey:", scale, key, 0, 0);
-                mw_release(key);
-            }
-        }
-        if (from) mw_release(from);
-        if (to) mw_release(to);
-    }
-    if (opacityKey) r_release(opacityKey);
-    if (scaleKey) r_release(scaleKey);
-}
-
-static bool mw_card_view_bundle(uint64_t view, char *bundleOut, size_t cap)
-{
-    if (!r_is_objc_ptr(view) || !bundleOut || cap == 0) return false;
-    bundleOut[0] = '\0';
-    bool cardClass = mw_class_name_contains(view, "SwitcherItemContainer") ||
-                     mw_class_name_contains(view, "SwitcherItem") ||
-                     mw_class_name_contains(view, "SwitcherSnapshot") ||
-                     mw_class_name_contains(view, "AppSwitcherCard") ||
-                     mw_class_name_contains(view, "WindowedApp");
-    uint64_t layout = 0;
-    if (r_responds_main(view, "appLayout"))
-        layout = mw_msg_object(view, "appLayout");
-    if (!r_is_objc_ptr(layout) && cardClass)
-        layout = mw_app_layout_from_view(view);
-    if (!r_is_objc_ptr(layout)) return false;
-    return mw_layout_bundle_and_scene(layout, bundleOut, cap, NULL, 0) && bundleOut[0] != '\0';
-}
-
 static bool mw_split_hidden_card_seen(uint64_t view)
 {
     for (int i = 0; i < g_splitHiddenCardCount; i++) {
@@ -1969,19 +2090,162 @@ static bool mw_split_hidden_card_seen(uint64_t view)
     return false;
 }
 
-static int mw_collect_native_cards(uint64_t root, uint64_t host,
-                                   MWCGRect hostBounds,
-                                   MWCGRect *frames, int cap,
-                                   bool hideSplitCards,
-                                   MWCGRect *splitSlotOut, bool *slotFromA)
+static void mw_split_hide_card_view(uint64_t view)
 {
-    if (!r_is_objc_ptr(root) || !r_is_objc_ptr(host) || !frames || cap <= 0) return 0;
+    if (!r_is_objc_ptr(view) || mw_split_hidden_card_seen(view)) return;
+    if (g_splitHiddenCardCount < 8) {
+        mw_retain(view);
+        g_splitHiddenCards[g_splitHiddenCardCount++] = view;
+    }
+    mw_set_bool(view, "setHidden:", true);
+}
+
+static void mw_split_clear_touch_overlay(void)
+{
+    if (r_is_objc_ptr(g_splitCardView)) {
+        r_msg2_main(g_splitCardView, "removeFromSuperview", 0, 0, 0, 0);
+        mw_release(g_splitCardView);
+    }
+    if (r_is_objc_ptr(g_splitCardTap)) mw_release(g_splitCardTap);
+    if (r_is_objc_ptr(g_splitNativeCard)) mw_release(g_splitNativeCard);
+    g_splitCardView = 0;
+    g_splitCardTap = 0;
+    g_splitNativeCard = 0;
+    g_splitCardWindow = 0;
+    g_splitCardOwnWindow = false;
+}
+
+static void mw_switcher_clear_split_card(void)
+{
+    mw_split_clear_touch_overlay();
+    mw_restore_split_hidden_cards();
+}
+
+static void mw_split_attach_touch_overlay(uint64_t card)
+{
+    if (!r_is_objc_ptr(card)) return;
+    if (g_splitNativeCard == card && r_is_objc_ptr(g_splitCardView)) {
+        uint64_t parent = mw_msg_object(g_splitCardView, "superview");
+        if (parent == card) {
+            r_msg2_main(card, "bringSubviewToFront:", g_splitCardView, 0, 0, 0);
+            return;
+        }
+    }
+    mw_split_clear_touch_overlay();
+    g_splitNativeCard = mw_retain(card);
+    MWCGRect bounds = {0, 0, 100, 100};
+    if (!mw_get_rect(card, "bounds", &bounds) || bounds.w < 1 || bounds.h < 1)
+        bounds = (MWCGRect){0, 0, 100, 100};
+    uint64_t overlay = mw_new_view_frame("UIView", bounds);
+    if (!overlay) return;
+    uint64_t clear = mw_new_color((MWColor){0, 0, 0, 0});
+    if (clear) {
+        mw_set_object(overlay, "setBackgroundColor:", clear);
+        mw_release(clear);
+    }
+    mw_set_bool(overlay, "setUserInteractionEnabled:", true);
+    mw_set_int(overlay, "setAutoresizingMask:", 18);
+    uint64_t tapCls = r_class("UITapGestureRecognizer");
+    uint64_t action = r_sel("setNeedsLayout");
+    if (tapCls && action) {
+        uint64_t alloc = r_msg2_main(tapCls, "alloc", 0, 0, 0, 0);
+        uint64_t tap = alloc ? r_msg2_main(alloc, "initWithTarget:action:", overlay, action, 0, 0) : 0;
+        if (r_is_objc_ptr(tap)) {
+            mw_set_bool(tap, "setCancelsTouchesInView:", true);
+            mw_set_bool(tap, "setDelaysTouchesEnded:", false);
+            if (r_responds_main(overlay, "addGestureRecognizer:"))
+                r_msg2_main(overlay, "addGestureRecognizer:", tap, 0, 0, 0);
+            g_splitCardTap = tap;
+        }
+    }
+    r_msg2_main(card, "addSubview:", overlay, 0, 0, 0);
+    r_msg2_main(card, "bringSubviewToFront:", overlay, 0, 0, 0);
+    g_splitCardView = overlay;
+    mw_log("attached split card touch target");
+}
+
+static void mw_ensure_split_layout(void)
+{
+    char key[1024];
+    snprintf(key, sizeof(key), "%s|%s|%s|%s",
+             g_splitBundleA, g_splitSceneA, g_splitBundleB, g_splitSceneB);
+    if (g_splitInjectedLayout && strcmp(key, g_splitLayoutKey) != 0) {
+        mw_switcher_clear_split_card();
+        mw_remove_injected_split_layout();
+    }
+    if (r_is_objc_ptr(g_splitInjectedLayout) && mw_split_layout_in_model()) return;
+    if (r_is_objc_ptr(g_splitInjectedLayout) && g_splitInjectAttempts >= 5) return;
+    if (r_is_objc_ptr(g_splitInjectedLayout)) {
+        mw_release(g_splitInjectedLayout);
+        g_splitInjectedLayout = 0;
+    }
+    uint64_t layout = mw_make_split_layout();
+    if (!r_is_objc_ptr(layout)) {
+        g_splitInjectAttempts++;
+        return;
+    }
+    g_splitInjectedLayout = layout;
+    snprintf(g_splitLayoutKey, sizeof(g_splitLayoutKey), "%s", key);
+    g_splitInjectAttempts++;
+    uint64_t coord = mw_switcher_coordinator();
+    if (coord && r_responds_main(coord, "_addAppLayoutToFront:")) {
+        r_msg2_main(coord, "_addAppLayoutToFront:", layout, 0, 0, 0);
+        if (r_responds_main(coord, "_notifySwitcherControllersAppLayoutsDidChange"))
+            r_msg2_main(coord, "_notifySwitcherControllersAppLayoutsDidChange", 0, 0, 0, 0);
+        mw_log("injected split layout into switcher model (%s + %s)",
+               g_splitBundleA, g_splitBundleB);
+    } else {
+        mw_log("switcher coordinator/model unavailable for split layout");
+    }
+}
+
+static void mw_tick_split_injection(double now)
+{
+    if (!g_splitActive) {
+        if (r_is_objc_ptr(g_splitInjectedLayout) || r_is_objc_ptr(g_splitCardView) ||
+            g_splitHiddenCardCount > 0) {
+            mw_switcher_clear_split_card();
+            mw_remove_injected_split_layout();
+        }
+        return;
+    }
+    if (now - g_lastSplitInjectAttempt < 0.5) return;
+    g_lastSplitInjectAttempt = now;
+    mw_ensure_split_layout();
+}
+
+static uint64_t mw_switcher_card_layout(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return 0;
+    if (r_responds_main(view, "appLayout")) {
+        uint64_t layout = mw_msg_object(view, "appLayout");
+        if (r_is_objc_ptr(layout)) return layout;
+    }
+    bool cardClass = mw_class_name_contains(view, "SwitcherItemContainer") ||
+                     mw_class_name_contains(view, "SwitcherItem") ||
+                     mw_class_name_contains(view, "SwitcherSnapshot") ||
+                     mw_class_name_contains(view, "AppSwitcherCard") ||
+                     mw_class_name_contains(view, "WindowedApp");
+    if (cardClass) {
+        uint64_t layout = mw_app_layout_from_view(view);
+        if (r_is_objc_ptr(layout)) return layout;
+    }
+    return 0;
+}
+
+static void mw_switcher_show_split_card(uint64_t switcherView)
+{
+    if (!r_is_objc_ptr(switcherView)) return;
+    uint64_t root = 0;
+    uint64_t win = mw_msg_object(switcherView, "window");
+    if (r_is_objc_ptr(win) && !mw_is_our_window(win)) root = win;
+    if (!root) root = switcherView;
     enum { QMAX = 512 };
     uint64_t q[QMAX] = {0};
     uint8_t depth[QMAX] = {0};
     int head = 0, tail = 0;
     uint64_t subs = mw_msg_retained(root, "subviews");
-    if (!r_is_objc_ptr(subs)) return 0;
+    if (!r_is_objc_ptr(subs)) return;
     int n = mw_collection_count(subs);
     if (n > 128) n = 128;
     for (int i = 0; i < n && tail < QMAX; i++) {
@@ -1989,55 +2253,25 @@ static int mw_collect_native_cards(uint64_t root, uint64_t host,
         if (r_is_objc_ptr(v)) q[tail++] = v;
     }
     mw_release(subs);
-    int found = 0;
     while (head < tail) {
         uint64_t v = q[head];
         uint8_t d = depth[head];
         head++;
         if (!r_is_objc_ptr(v) || mw_msg_bool(v, "isHidden")) continue;
-        bool cardClass = mw_class_name_contains(v, "SwitcherItemContainer") ||
-                         mw_class_name_contains(v, "SwitcherItem") ||
-                         mw_class_name_contains(v, "SwitcherSnapshot") ||
-                         mw_class_name_contains(v, "AppSwitcherCard") ||
-                         mw_class_name_contains(v, "WindowedApp");
-        bool hasLayout = r_responds_main(v, "appLayout");
-        if (hasLayout || cardClass) {
-            char bundle[192] = {0};
-            bool gotBundle = mw_card_view_bundle(v, bundle, sizeof(bundle));
-            if (gotBundle) {
-                MWCGRect bounds, rect;
-                if (mw_get_rect(v, "bounds", &bounds) && bounds.w > 60 && bounds.h > 60 &&
-                    mw_switcher_convert_rect(v, bounds, host, &rect) &&
-                    rect.w > 60 && rect.h > 60 &&
-                    rect.w < hostBounds.w * 0.95 && rect.h < hostBounds.h * 0.95) {
-                    bool duplicate = false;
-                    for (int j = 0; j < found; j++) {
-                        if (fabs(frames[j].x - rect.x) < 4 && fabs(frames[j].y - rect.y) < 4 &&
-                            fabs(frames[j].w - rect.w) < 4 && fabs(frames[j].h - rect.h) < 4) {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (!duplicate && found < cap) frames[found++] = rect;
-                    if (hideSplitCards &&
-                        (strcmp(bundle, g_splitBundleA) == 0 || strcmp(bundle, g_splitBundleB) == 0)) {
-                        bool isA = strcmp(bundle, g_splitBundleA) == 0;
-                        if (splitSlotOut && ((isA && !(slotFromA && *slotFromA)) ||
-                                             (splitSlotOut->w <= 0))) {
-                            *splitSlotOut = rect;
-                            if (slotFromA) *slotFromA = isA;
-                        }
-                        if (!mw_split_hidden_card_seen(v)) {
-                            if (g_splitHiddenCardCount < 8) {
-                                mw_retain(v);
-                                g_splitHiddenCards[g_splitHiddenCardCount++] = v;
-                            }
-                            mw_set_bool(v, "setHidden:", true);
-                        }
-                    }
+        uint64_t layout = mw_switcher_card_layout(v);
+        if (r_is_objc_ptr(layout)) {
+            if (mw_layout_is_split(layout)) {
+                mw_split_attach_touch_overlay(v);
+            } else {
+                char bundle[192] = {0};
+                if (mw_layout_bundle_and_scene(layout, bundle, sizeof(bundle),
+                                               NULL, 0) &&
+                    (strcmp(bundle, g_splitBundleA) == 0 ||
+                     strcmp(bundle, g_splitBundleB) == 0)) {
+                    mw_split_hide_card_view(v);
                 }
-                continue;
             }
+            continue;
         }
         if (d >= 8) continue;
         uint64_t cs = mw_msg_retained(v, "subviews");
@@ -2054,179 +2288,6 @@ static int mw_collect_native_cards(uint64_t root, uint64_t host,
         }
         mw_release(cs);
     }
-    return found;
-}
-
-static MWCGRect mw_split_card_grid_frame(MWCGRect hostBounds,
-                                         const MWCGRect *frames, int count,
-                                         double *outW, double *outH)
-{
-    double W = hostBounds.w, H = hostBounds.h;
-    double tileW = fmin(W * 0.28, 300.0);
-    double tileH = fmin(H * 0.32, 380.0);
-    if (count > 0) {
-        double sw = 0, sh = 0;
-        int used = 0;
-        for (int i = 0; i < count; i++) {
-            if (frames[i].w < 100 || frames[i].h < 100) continue;
-            sw += frames[i].w;
-            sh += frames[i].h;
-            used++;
-        }
-        if (used > 0) {
-            tileW = sw / used;
-            tileH = sh / used;
-        }
-        if (tileW < 140.0) tileW = 140.0;
-        if (tileH < 140.0) tileH = 140.0;
-        if (tileW > W * 0.42) tileW = W * 0.42;
-        if (tileH > H * 0.46) tileH = H * 0.46;
-    }
-    if (outW) *outW = tileW;
-    if (outH) *outH = tileH;
-    double margin = 24.0, gap = 18.0;
-    double bottomLimit = H - fmax(110.0, H * 0.16);
-    bool found = false;
-    double bestScore = 1e18;
-    MWCGRect best = {(W - tileW) / 2.0, fmax(50.0, (H - tileH) / 2.0 - 30.0), tileW, tileH};
-    for (double y = margin; y + tileH <= bottomLimit; y += tileH + gap) {
-        for (double x = margin; x + tileW <= W - margin; x += tileW + gap) {
-            MWCGRect cand = {x, y, tileW, tileH};
-            bool overlap = false;
-            for (int i = 0; i < count; i++) {
-                MWCGRect f = frames[i];
-                if (cand.x < f.x + f.w + 10 && cand.x + cand.w > f.x - 10 &&
-                    cand.y < f.y + f.h + 10 && cand.y + cand.h > f.y - 10) {
-                    overlap = true;
-                    break;
-                }
-            }
-            if (overlap) continue;
-            double cx = cand.x + cand.w / 2.0, cy = cand.y + cand.h / 2.0;
-            double score = fabs(cx - W * 0.52) + fabs(cy - H * 0.42);
-            if (!found || score < bestScore) {
-                found = true;
-                bestScore = score;
-                best = cand;
-            }
-        }
-    }
-    return best;
-}
-
-static void mw_switcher_show_split_card(uint64_t switcherView)
-{
-    if (!g_splitActive || r_is_objc_ptr(g_splitCardWindow)) return;
-    MWCGRect screen = mw_screen_rect();
-    uint64_t host = 0;
-    bool ownWindow = false;
-    if (r_is_objc_ptr(switcherView)) {
-        uint64_t w = mw_msg_object(switcherView, "window");
-        if (r_is_objc_ptr(w)) host = mw_retain(w);
-    }
-    MWCGRect hostBounds = (MWCGRect){0, 0, screen.w, screen.h};
-    if (host && mw_get_rect(host, "bounds", &hostBounds)) {
-        // If the detected switcher window is only a side strip, fall back to
-        // a full-screen overlay above everything.
-        if (hostBounds.w < screen.w * 0.78 || hostBounds.h < screen.h * 0.78) {
-            mw_release(host);
-            host = 0;
-        }
-    } else if (host) {
-        mw_release(host);
-        host = 0;
-    }
-    if (!host) {
-        uint64_t w = mw_new_window(hostBounds);
-        if (!w) return;
-        host = w;
-        ownWindow = true;
-        mw_set_bool(host, "setHidden:", true);
-        uint64_t clear = mw_new_color((MWColor){0.0, 0.0, 0.0, 0.0});
-        if (clear) { mw_set_object(host, "setBackgroundColor:", clear); mw_release(clear); }
-        mw_set_double(host, "setWindowLevel:", 10000000.0);
-        mw_set_bool(host, "setClipsToBounds:", false);
-        mw_set_bool(host, "setUserInteractionEnabled:", true);
-    }
-    MWCGRect nativeFrames[32];
-    MWCGRect splitSlot = {0};
-    bool slotFromA = false;
-    int nativeCount = mw_collect_native_cards(host, host, hostBounds, nativeFrames, 32,
-                                              true, &splitSlot, &slotFromA);
-    MWCGRect cardFrame;
-    if (splitSlot.w > 60.0 && splitSlot.h > 60.0) {
-        cardFrame = splitSlot;
-    } else {
-        double cardW = 240.0, cardH = 320.0;
-        cardFrame = mw_split_card_grid_frame(hostBounds, nativeFrames, nativeCount, &cardW, &cardH);
-    }
-    double cardW = cardFrame.w, cardH = cardFrame.h;
-    if (ownWindow) {
-        // Convert host-relative card frame to screen/window frame.
-        mw_set_rect(host, "setFrame:", (MWCGRect){
-            screen.x + cardFrame.x, screen.y + cardFrame.y, cardFrame.w, cardFrame.h
-        });
-        cardFrame = (MWCGRect){0, 0, cardFrame.w, cardFrame.h};
-    }
-    uint64_t card = mw_new_view_frame("UIView", cardFrame);
-    if (!card) { mw_release(host); return; }
-    uint64_t bg = mw_new_color((MWColor){0.08, 0.085, 0.11, 0.94});
-    uint64_t border = mw_new_color((MWColor){1.0, 1.0, 1.0, 0.20});
-    if (bg) { mw_set_object(card, "setBackgroundColor:", bg); mw_release(bg); }
-    mw_set_bool(card, "setClipsToBounds:", true);
-    mw_set_bool(card, "setUserInteractionEnabled:", true);
-    uint64_t layer = mw_msg_object(card, "layer");
-    if (layer) {
-        mw_set_double(layer, "setCornerRadius:", 20.0);
-        mw_set_bool(layer, "setMasksToBounds:", true);
-        mw_set_double(layer, "setBorderWidth:", 1.0);
-        if (border) {
-            uint64_t cg = mw_msg_object(border, "CGColor");
-            if (cg) {
-                uint64_t val = cg;
-                r_msg2_main_raw(layer, "setBorderColor:",
-                                &val, sizeof(val), NULL, 0, NULL, 0, NULL, 0);
-            }
-        }
-    }
-    if (border) mw_release(border);
-
-    double pad = fmax(8.0, fmin(cardW, cardH) * 0.04);
-    double gap = fmax(6.0, pad * 0.5);
-    MWCGRect paneA, paneB;
-    if (g_splitLandscape) {
-        double pw = (cardW - 2 * pad - gap) / 2.0;
-        double ph = cardH - 2 * pad;
-        paneA = (MWCGRect){pad, pad, pw, ph};
-        paneB = (MWCGRect){pad + pw + gap, pad, pw, ph};
-    } else {
-        double ph = (cardH - 2 * pad - gap) / 2.0;
-        double pw = cardW - 2 * pad;
-        paneA = (MWCGRect){pad, pad, pw, ph};
-        paneB = (MWCGRect){pad, pad + ph + gap, pw, ph};
-    }
-    mw_switcher_add_split_pane(card, paneA, g_splitBundleA,
-                               (MWColor){0.13, 0.20, 0.34, 1.0}, g_splitSnapshotA);
-    mw_switcher_add_split_pane(card, paneB, g_splitBundleB,
-                               (MWColor){0.13, 0.26, 0.24, 1.0}, g_splitSnapshotB);
-
-    uint64_t tapCls = r_class("UITapGestureRecognizer");
-    uint64_t action = r_sel("setNeedsLayout");
-    if (tapCls && action) {
-        uint64_t alloc = r_msg2_main(tapCls, "alloc", 0, 0, 0, 0);
-        uint64_t tap = alloc ? r_msg2_main(alloc, "initWithTarget:action:", card, action, 0, 0) : 0;
-        if (r_is_objc_ptr(tap)) {
-            mw_set_bool(tap, "setCancelsTouchesInView:", true);
-            r_msg2_main(card, "addGestureRecognizer:", tap, 0, 0, 0);
-            g_splitCardTap = tap;
-        }
-    }
-    r_msg2_main(host, "addSubview:", card, 0, 0, 0);
-    mw_animate_split_card_in(card);
-    if (ownWindow) mw_set_bool(host, "setHidden:", false);
-    g_splitCardWindow = host;
-    g_splitCardOwnWindow = ownWindow;
-    g_splitCardView = card;
 }
 
 static void mw_set_all_windows_hidden_for_switcher(bool hidden)
@@ -2947,12 +3008,14 @@ static void mw_shortcuts_apply_view(uint64_t view, const char *laraID)
         r_msg2_main(array, "addObject:", item, 0, 0, 0);
         mw_release(item);
     }
+#if MW_SPLITS_ENABLED
     uint64_t splitItem = mw_shortcut_item_for_bundle(bundle, laraID,
                                                      "Open in Split", MW_SHORTCUT_TYPE_SPLIT_PREFIX);
     if (splitItem) {
         r_msg2_main(array, "addObject:", splitItem, 0, 0, 0);
         mw_release(splitItem);
     }
+#endif
     r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
                  view, g_shortcutKey, array, 1, 0, 0, 0, 0);
     mw_release(array);
@@ -3348,8 +3411,11 @@ static void mw_local_forget(void)
     g_splitCardTap = 0;
     memset(g_splitHiddenCards, 0, sizeof(g_splitHiddenCards));
     g_splitHiddenCardCount = 0;
-    g_splitSnapshotA = 0;
-    g_splitSnapshotB = 0;
+    g_splitInjectedLayout = 0;
+    g_splitLayoutKey[0] = '\0';
+    g_lastSplitInjectAttempt = 0;
+    g_splitInjectAttempts = 0;
+    g_splitNativeCard = 0;
     g_splitActive = false;
     g_splitLandscape = false;
     g_splitBundleA[0] = '\0';
@@ -3481,6 +3547,10 @@ static void mw_apply_window_placement(MWWindow *win, int mode)
 
 static int mw_resolve_window_mode(int mode)
 {
+#if !MW_SPLITS_ENABLED
+    (void)mode;
+    return MWWindowModeFloating;
+#else
     if (mode != MWWindowModeSplitAuto &&
         mode != MWWindowModeVerticalSplit &&
         mode != MWWindowModeHorizontalSplit) return mode;
@@ -3511,6 +3581,7 @@ static int mw_resolve_window_mode(int mode)
     if (!topUsed) return MWWindowModeSplitTop;
     if (!bottomUsed) return MWWindowModeSplitBottom;
     return MWWindowModeSplitTop;
+#endif
 }
 
 static bool mw_create_window(const char *bundleID, const char *sceneID,
@@ -4279,6 +4350,7 @@ static void mw_tick_switcher(double now)
     uint64_t view = mw_switcher_view_if_visible();
     if (!view) view = mw_expose_view_if_visible();
     if (!view) {
+        g_switcherClosingAfterSplit = false;
         if (r_is_objc_ptr(g_splitCardView)) mw_switcher_clear_split_card();
         if (g_switcherHidWindows) {
             g_switcherHidWindows = false;
@@ -4317,8 +4389,7 @@ static void mw_tick_switcher(double now)
 
     if (g_splitPickActive) mw_split_pick_cleanup();
     g_switcherRestorePending = false;
-    if (!g_switcherHidWindows) {
-        mw_capture_split_snapshots();
+    if (!g_switcherClosingAfterSplit && !g_switcherHidWindows) {
         mw_set_all_windows_hidden_for_switcher(true);
         g_switcherHidWindows = true;
         g_splitBackgrounded = false;
@@ -4360,22 +4431,24 @@ static void mw_tick_switcher(double now)
         mw_release(view); // already tracking this view
     }
 
+    if (g_switcherClosingAfterSplit) return;
     if (g_splitActive) {
         mw_switcher_show_split_card(g_switcherView);
         if (r_is_objc_ptr(g_splitCardTap)) {
             int64_t tapState = (int64_t)r_msg2_main(g_splitCardTap, "state", 0, 0, 0, 0);
-            if (tapState == 3 || tapState == 1) {
-                if (tapState == 3) {
-                    mw_switcher_restore_split_windows();
-                    mw_switcher_clear_split_card();
-                    mw_switcher_clear_highlight();
-                    g_switcherTriggered = false;
-                    g_switcherDragging = false;
-                    g_switcherSourceBundle[0] = '\0';
-                    g_switcherSourceScene[0] = '\0';
-                    mw_dismiss_switcher();
-                    return;
-                }
+            if (tapState == 3) {
+                mw_log("split card tapped while switcher open");
+                g_switcherClosingAfterSplit = true;
+                mw_switcher_restore_split_windows();
+                mw_switcher_clear_split_card();
+                mw_switcher_clear_highlight();
+                g_switcherTriggered = false;
+                g_switcherDragging = false;
+                g_switcherSourceBundle[0] = '\0';
+                g_switcherSourceScene[0] = '\0';
+                mw_dismiss_switcher();
+                mw_press_home_forced();
+                return;
             }
         }
     } else if (r_is_objc_ptr(g_splitCardView)) {
@@ -4483,6 +4556,7 @@ bool mw_tick(void)
     mw_shortcuts_scan(now);
     mw_tick_split_pick(now);
     mw_tick_split_rotation(now);
+    mw_tick_split_injection(now);
     mw_tick_switcher(now);
     for (int i = 0; i < MW_MAX_WINDOWS; i++) {
         if (g_windows[i].used) mw_tick_window(&g_windows[i], now);
@@ -4574,11 +4648,16 @@ bool mw_open_app_mode(const char *bundleID, const char *sceneID,
 
 bool mw_begin_split_target(const char *bundleID, const char *sceneID)
 {
+#if !MW_SPLITS_ENABLED
+    (void)bundleID; (void)sceneID;
+    return false;
+#else
     if (!bundleID || !bundleID[0] || !mw_sync_session()) return false;
     if (!mw_split_pick_start(bundleID, sceneID)) return false;
     mw_return_to_home();
     mw_log("split pick armed for %s", bundleID);
     return true;
+#endif
 }
 
 void mw_cancel_split_target(void)
