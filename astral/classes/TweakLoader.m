@@ -374,35 +374,11 @@ static bool inkApplyGrayscale(uint64_t layer, bool on) {
     return ok;
 }
 
-static bool inkApplyDockTint(bool enabled, uint32_t rgb) {
-    uint64_t dock = ch_home_dock_list_view();
-    if (!r_is_objc_ptr(dock)) return true;
-    if (!r_responds_main(dock, "setBackgroundColor:")) return true;
-    double red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0;
-    if (enabled && rgb != 0) {
-        red = ((rgb >> 16) & 0xff) / 255.0;
-        green = ((rgb >> 8) & 0xff) / 255.0;
-        blue = (rgb & 0xff) / 255.0;
-        alpha = 0.42;
-    }
-    uint64_t cls = r_class("UIColor");
-    uint64_t alloc = cls ? r_msg2_main(cls, "alloc", 0, 0, 0, 0) : 0;
-    if (!alloc) return true;
-    uint64_t color = r_msg2_main_raw(alloc, "initWithRed:green:blue:alpha:",
-                                     &red, sizeof(red), &green, sizeof(green),
-                                     &blue, sizeof(blue), &alpha, sizeof(alpha));
-    if (!r_is_objc_ptr(color)) return true;
-    r_msg2_main(dock, "setBackgroundColor:", color, 0, 0, 0);
-    r_release(color);
-    return r_last_main_ok();
-}
-
 bool lara_ink(bool enabled, bool grayscale, uint32_t rgb) {
+    (void)rgb;
     bool gray = enabled && grayscale;
-    bool ok = visitIcons(true, false, ^bool(uint64_t view, uint64_t layer, unsigned index, double x) {
+    return visitIcons(true, false, ^bool(uint64_t view, uint64_t layer, unsigned index, double x) {
         (void)view; (void)index; (void)x;
         return inkApplyGrayscale(layer, gray);
     });
-    ok = inkApplyDockTint(enabled, rgb) && ok;
-    return ok;
 }
