@@ -616,25 +616,16 @@ private struct AstralSurface: ViewModifier {
     @AppStorage("astral.accent") private var accent = "Violet"
 
     func body(content: Content) -> some View {
-        let base = Color(uiColor: .systemGroupedBackground)
+        let base = theme == "OLED Black" ? Color.black : Color(uiColor: .systemGroupedBackground)
         let tint = AstralPalette.color(accent)
         return content
             .scrollContentBackground(.hidden)
-            .background {
-                if theme == "OLED Black" {
-                    Color.black.ignoresSafeArea()
-                } else {
-                    LinearGradient(colors: [tint.opacity(scheme == .dark ? 0.21 : 0.12), .clear, .clear],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .background(base)
-                        .ignoresSafeArea()
-                }
-            }
+            .background(base.ignoresSafeArea())
             .accentColor(tint)
             .tint(tint)
-            .opacity(reduceMotion || arrived ? 1 : 0.84)
+            .opacity(reduceMotion || arrived ? 1 : 0.92)
             .onAppear {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { arrived = true }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { arrived = true }
             }
             .onDisappear { arrived = false }
     }
@@ -659,12 +650,13 @@ struct AstralMenuIcon: View {
     @AppStorage("astral.accent") private var accent = "Violet"
 
     var body: some View {
+        let tint = AstralPalette.color(accent)
         Image(systemName: symbol)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 34, height: 34)
-            .background(AstralPalette.color(accent).gradient,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 32, height: 32)
+            .background(tint.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .accessibilityHidden(true)
     }
 }

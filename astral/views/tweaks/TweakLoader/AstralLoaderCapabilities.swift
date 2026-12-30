@@ -3,24 +3,21 @@ import SwiftUI
 struct LaraLoaderCapabilities: View {
     @ObservedObject var session: LoaderSession
     @ObservedObject private var mgr = laramgr.shared
-    let copyIcons: (IconTheme) async throws -> String
-    @State private var copying = false
-    @State private var receipt: String?
     @State private var failure: String?
     @State private var cylinderSelection: Set<String>
     @State private var cylinderSetting: String
     @State private var cylinderApplying = false
     @State private var cylinderApplyGeneration = 0
     @State private var milkywayFailure: String?
+    @State private var windowsHidden = false
 
     private static let cylinderEffects: [String] = {
         let list: [String] = (cyl_all_effects() as? [String]) ?? []
         return list.isEmpty ? ["Cube"] : list
     }()
 
-    init(session: LoaderSession, copyIcons: @escaping (IconTheme) async throws -> String) {
+    init(session: LoaderSession) {
         self.session = session
-        self.copyIcons = copyIcons
         let all = Self.cylinderEffects
         let raw = UserDefaults.standard.string(forKey: "CylinderEffect") ?? "Cube"
         let picked = raw.components(separatedBy: "\n").filter { all.contains($0) }
@@ -65,16 +62,9 @@ struct LaraLoaderCapabilities: View {
         }
     }
 
-    private var selectionName: String {
-        var name = cyCStringBuffer()
-        cy_sbl_selected_name(&name, name.count)
-        let selected = cyString(from: name)
-        return selected.isEmpty ? "None" : selected
-    }
-
     var body: some View {
         let host = session.host as? LaraTweakHost
-        let linked = session.configuration.deviceThemeID != nil
+        let iconsEnabled = session.configuration.iconsEnabled
         let broken = mgr.sbProc?.isBroken ?? false
         let ready = mgr.rcready && mgr.sbProc != nil && !broken
         Section {
@@ -132,12 +122,28 @@ struct LaraLoaderCapabilities: View {
                     Task { @MainActor in
                         do {
                             try await LaraMilkyWayController.closeAll(manager: mgr)
+                            windowsHidden = false
                         } catch {
                             milkywayFailure = error.localizedDescription
                         }
                     }
                 } label: {
                     Label("Close All Windows", systemImage: "xmark.rectangle")
+                }
+                Button {
+                    milkywayFailure = nil
+                    let next = !windowsHidden
+                    Task { @MainActor in
+                        do {
+                            try await LaraMilkyWayController.setWindowsHidden(next, manager: mgr)
+                            windowsHidden = next
+                        } catch {
+                            milkywayFailure = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(windowsHidden ? "Show All Windows" : "Hide All Windows",
+                          systemImage: windowsHidden ? "eye" : "eye.slash")
                 }
                 if let milkywayFailure {
                     Text(milkywayFailure)
@@ -147,7 +153,7 @@ struct LaraLoaderCapabilities: View {
             } header: {
                 Text("MilkyWay Reborn")
             } footer: {
-                Text("Long-press an app card in the App Switcher, or use Open App in Window above.")
+                Text("Zetsu-style split panes, landscape rotation, and show/hide controls. Long-press an app card in the App Switcher, or use Open App in Window above.")
             }
         }
 
@@ -176,51 +182,32 @@ struct LaraLoaderCapabilities: View {
         Section {
             let theme = session.configuration.icons
             LabeledContent(theme.name, value: "\(theme.images.count) icons")
-            if let receipt {
-                Label(receipt, systemImage: "checkmark.circle")
-                    .foregroundStyle(.green)
-            } else if copying {
-                ProgressView("Copying icons…")
-            } else if !linked && !session.applying {
-                Button {
-                    copying = true
-                    failure = nil
-                    Task {
-                        defer { copying = false }
-                        do { receipt = try await copyIcons(theme) }
-                        catch { failure = error.localizedDescription }
-                    }
-                } label: {
-                    Label("Copy and select theme", systemImage: "square.on.square")
-                        .frame(minHeight: 44, alignment: .leading)
-                }
-            }
-            LabeledContent("Selected theme", value: selectionName)
+            LabeledContent("Theme source", value: session.configuration.customTheme ? "Imported" : "Bundled")
             if let host {
-                if host.status[.theme] == .editedElsewhere {
-                    Text("Manual SnowBoard Lite change kept.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Application", value: iconsEnabled ? "On" : "Off")
+                    .foregroundStyle(iconsEnabled ? .green : .secondary)
                 Button {
                     failure = nil
                     Task {
                         do {
-                            let selection = host.selectedTheme
-                            guard linked || selection != nil else { throw LoaderError("Select a theme first.") }
-                            try await session.update { $0.deviceThemeID = linked ? nil : selection }
+                            try await session.update { $0.iconsEnabled.toggle() }
                         } catch { failure = error.localizedDescription }
                     }
                 } label: {
                     if session.applying {
                         ProgressView("Updating icons…")
                     } else {
-                        Label(linked ? "Stop managing theme" : "Apply selected theme",
-                              systemImage: linked ? "stop.circle" : "checkmark.circle")
+                        Label(iconsEnabled ? "Restore Stock Icons" : "Apply Custom Icons",
+                              systemImage: iconsEnabled ? "stop.circle" : "checkmark.circle")
                             .frame(minHeight: 44, alignment: .leading)
                     }
                 }
-                .disabled(copying || session.applying || !ready || (!linked && host.selectedTheme == nil))
+                .disabled(session.applying || !ready || (!iconsEnabled && theme.images.isEmpty))
+                if host.needsRecovery {
+                    Text("Icon rollback was incomplete. Reapply after restoring SpringBoard.")
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                }
             }
             if let failure {
                 Text(failure)
@@ -228,9 +215,9 @@ struct LaraLoaderCapabilities: View {
                     .foregroundStyle(.red)
             }
         } header: {
-            Text("SnowBoard Lite")
+            Text("Custom Icons")
         } footer: {
-            Text("Copy selects a local theme. Stop restores stock icons while the loader manages the selection.")
+            Text("Applies the selected theme’s PNGs directly to SpringBoard through the Tweak SDK. Import or restore icons in Theme on the Tweak Loader screen.")
         }
 
         Section("Preview Only") {
@@ -262,7 +249,6 @@ struct LaraLoaderCapabilities: View {
             case .radius: value = String(format: "%.1f pt applied", number.doubleValue)
             case .columns: value = "\(number.intValue) applied"
             case .hideLabels: value = number.boolValue ? "Hidden" : "Default"
-            case .theme: value = "Applied"
             }
         case .saved: value = "Unconfirmed"; active = true
         case .inactive: value = "Unchanged"; active = false

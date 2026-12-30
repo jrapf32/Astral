@@ -16,6 +16,10 @@ func cy_sbl_import_folder(_ path: UnsafePointer<CChar>?, _ name: UnsafePointer<C
 func cy_sbl_import_archive(_ path: UnsafePointer<CChar>?, _ name: UnsafePointer<CChar>?, _ errOut: UnsafeMutablePointer<CChar>?, _ errLen: Int) -> Bool
 @_silgen_name("cy_sbl_has_selected")
 func cy_sbl_has_selected() -> Bool
+@_silgen_name("cy_icon_theme_apply")
+func cy_icon_theme_apply(_ proc: UnsafeMutableRawPointer?, _ images: NSDictionary?) -> Bool
+@_silgen_name("cy_icon_theme_stop")
+func cy_icon_theme_stop(_ proc: UnsafeMutableRawPointer?) -> Bool
 @_silgen_name("cy_sbl_selected_name")
 func cy_sbl_selected_name(_ out: UnsafeMutablePointer<CChar>?, _ outLen: Int)
 

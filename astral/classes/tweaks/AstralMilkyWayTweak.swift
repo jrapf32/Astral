@@ -34,12 +34,45 @@ enum LaraMilkyWayController {
         LaraTweakRuntime.shared.stop(id: tweakID)
     }
 
-    static func openApp(_ bundle: String, manager: laramgr) async throws {
+    static func openApp(_ bundle: String, manager: laramgr,
+                        mode: Int32 = 0,
+                        scaleOverride: Int32 = -1,
+                        orientation: Int32 = 0) async throws {
         let trimmed = bundle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LoaderError("Enter an app bundle ID first.") }
         try await run(manager: manager, name: "MilkyWay · Open App") { _ in
-            trimmed.withCString { mw_open_app($0, nil) }
+            trimmed.withCString { mw_open_app_mode($0, nil, mode, scaleOverride, orientation) }
         }
+    }
+
+    static func rotateWindow(_ bundle: String, manager: laramgr) async throws {
+        let trimmed = bundle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LoaderError("Enter an app bundle ID first.") }
+        try await run(manager: manager, name: "MilkyWay · Rotate Pane") { _ in
+            trimmed.withCString { mw_rotate_window($0) }
+        }
+    }
+
+    static func setWindowsHidden(_ hidden: Bool, manager: laramgr) async throws {
+        try await run(manager: manager,
+                      name: hidden ? "MilkyWay · Hide Windows" : "MilkyWay · Show Windows") { _ in
+            mw_set_windows_hidden(hidden)
+        }
+    }
+
+    static func windowsHidden(manager: laramgr) async -> Bool {
+        var hidden = false
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            CyanideHomeRuntime.runSpringBoardWithSession(
+                manager,
+                name: "MilkyWay · Window Visibility",
+                work: { _ in
+                    hidden = mw_windows_hidden()
+                    return true
+                }
+            ) { _ in continuation.resume() }
+        }
+        return hidden
     }
 
     static func closeAll(manager: laramgr) async throws {

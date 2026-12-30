@@ -143,6 +143,7 @@ int ch_carplay_apply(void);
 bool ch_sbcustomizer_apply(int dockIcons, int hsCols, int hsRows, bool hideLabels,
                            bool arrangePages, int firstPageIcons, int otherPageIcons,
                            bool autoDockApp, const char *dockAppBundleID);
+bool ch_sbcustomizer_apply_grid(int hsCols, int hsRows);
 int ch_sbcustomizer_hide_home_labels(void);
 bool ch_sbcustomizer_set_home_labels_hidden(bool hidden);
 int ch_sbcustomizer_swizzle_home_labels_hidden(void);

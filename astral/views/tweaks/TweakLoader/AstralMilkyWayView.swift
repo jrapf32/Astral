@@ -11,12 +11,36 @@ struct LaraMilkyWayAccessory: View {
     }
 }
 
+private enum MilkyWayPlacement: Int32, CaseIterable, Identifiable {
+    case floating = 0
+    case autoSplit = 3
+    case splitTop = 1
+    case splitBottom = 2
+    case splitLeft = 4
+    case splitRight = 5
+
+    var id: Int32 { rawValue }
+    var title: String {
+        switch self {
+        case .floating: return "Floating Window"
+        case .autoSplit: return "Split View · Auto"
+        case .splitTop: return "Split View · Top"
+        case .splitBottom: return "Split View · Bottom"
+        case .splitLeft: return "Split View · Left"
+        case .splitRight: return "Split View · Right"
+        }
+    }
+}
+
 private struct LaraMilkyWayAppPicker: View {
     @ObservedObject private var manager = laramgr.shared
     @Environment(\.dismiss) private var dismiss
     @State private var apps: [(bundle: String, name: String)] = []
     @State private var search = ""
     @State private var manualBundle = ""
+    @State private var placement: MilkyWayPlacement = .floating
+    @State private var scaleToFit = true
+    @State private var landscape = false
     @State private var opening: String?
     @State private var failure: String?
 
@@ -31,6 +55,20 @@ private struct LaraMilkyWayAppPicker: View {
 
     var body: some View {
         List {
+            Section {
+                Picker("Placement", selection: $placement) {
+                    ForEach(MilkyWayPlacement.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Toggle("Scale app to window", isOn: $scaleToFit)
+                Toggle("Landscape orientation", isOn: $landscape)
+            } header: {
+                Text("Zetsu Multitasking")
+            } footer: {
+                Text("Split View snaps the padded app into a half-screen pane. Auto fills the next free pane. Landscape rotates the hosted scene; you can also rotate an open window from its blue title-bar control.")
+            }
+
             Section {
                 HStack {
                     TextField("Bundle ID", text: $manualBundle)
@@ -107,7 +145,13 @@ private struct LaraMilkyWayAppPicker: View {
         Task { @MainActor in
             defer { opening = nil }
             do {
-                try await LaraMilkyWayController.openApp(bundle, manager: manager)
+                try await LaraMilkyWayController.openApp(
+                    bundle,
+                    manager: manager,
+                    mode: placement.rawValue,
+                    scaleOverride: scaleToFit ? 1 : 0,
+                    orientation: landscape ? 3 : 0
+                )
                 dismiss()
             } catch {
                 failure = error.localizedDescription

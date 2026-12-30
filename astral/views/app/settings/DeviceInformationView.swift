@@ -142,7 +142,6 @@ struct AstralDeviceSummary: View {
     let notify: (String) -> Void
     @AppStorage("astral.accent") private var accent = "Violet"
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var storage: DeviceStorage?
     @State private var storageFailed = false
     @State private var machine = ""
@@ -153,35 +152,60 @@ struct AstralDeviceSummary: View {
     private var tint: Color { AstralPalette.color(accent) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 13) {
-                AstralStarGlow(color: tint, animated: phase == .active && !reduceMotion)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(AstralModel.name(machine)).font(.headline).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: expanded ? 14 : 0) {
+            HStack(spacing: 12) {
+                Image("AppIconPreview")
+                    .resizable()
+                    .frame(width: 46, height: 46)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    }
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AstralModel.name(machine))
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.82))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if let storage {
+                    Text("\(Int((storage.usedFraction * 100).rounded()))% used")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .accessibilityLabel(Text("\(Int((storage.usedFraction * 100).rounded())) percent storage used"))
                 }
             }
+
             if expanded {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), alignment: .leading)], alignment: .leading, spacing: 12) {
-                    Label("\(ProcessInfo.processInfo.processorCount) cores", systemImage: "cpu")
-                    Label(ByteCountFormatter.string(fromByteCount: Int64(clamping: ProcessInfo.processInfo.physicalMemory), countStyle: .memory), systemImage: "memorychip")
-                    Label(batteryText, systemImage: batteryIcon)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8),
+                                    GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    metric("CPU", "\(ProcessInfo.processInfo.processorCount) cores", "cpu")
+                    metric("Memory", ByteCountFormatter.string(
+                        fromByteCount: Int64(clamping: ProcessInfo.processInfo.physicalMemory),
+                        countStyle: .memory), "memorychip")
+                    metric("Battery", batteryText, batteryIcon)
                     TimelineView(.periodic(from: .now, by: 30)) { _ in
-                        Label(uptime, systemImage: "clock")
+                        metric("Uptime", uptime, "clock")
                             .accessibilityLabel(Text("Uptime \(uptime)"))
                     }
                 }
-                .font(.footnote.monospacedDigit().weight(.medium))
                 if let storage {
                     storageMeter(storage)
                 } else if storageFailed {
-                    Text("Storage unavailable").font(.footnote)
+                    Text("Storage unavailable")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
-        .foregroundStyle(.white)
-        .padding(.vertical, 10)
+        .padding(.vertical, 4)
         .onDisappear { stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
             if phase == .active && expanded { level = UIDevice.current.batteryLevel }
@@ -212,6 +236,31 @@ struct AstralDeviceSummary: View {
         }
     }
 
+    private func metric(_ title: String, _ value: String, _ symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
     private func stopMonitoring() {
         battery = .unknown
         if ownsMonitor {
@@ -221,11 +270,11 @@ struct AstralDeviceSummary: View {
     }
 
     private var batteryText: String {
-        let percent = level >= 0 ? "\(Int((level * 100).rounded()))%" : "Battery unavailable"
+        let percent = level >= 0 ? "\(Int((level * 100).rounded()))%" : "Unavailable"
         switch battery {
         case .charging: return "\(percent) · Charging"
         case .full: return "\(percent) · Full"
-        case .unplugged: return "\(percent) · Unplugged"
+        case .unplugged: return "\(percent) · On battery"
         default: return percent
         }
     }
@@ -243,59 +292,37 @@ struct AstralDeviceSummary: View {
     }
 
     private func storageMeter(_ disk: DeviceStorage) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 7) {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.35))
-                    Rectangle().fill(tint).frame(width: max(0, proxy.size.width) * CGFloat(disk.usedFraction))
+                    Capsule().fill(Color(uiColor: .quaternarySystemFill))
+                    Capsule()
+                        .fill(tint.opacity(0.85))
+                        .frame(width: max(0, proxy.size.width) * CGFloat(min(1, max(0, disk.usedFraction))))
                 }
-                .clipShape(Capsule())
             }
             .frame(height: 7)
-            ViewThatFits(in: .horizontal) {
-                HStack { usageLabels(disk) }.fixedSize()
-                VStack(alignment: .leading) { usageLabels(disk) }
+            .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Label("\(disk.size(disk.total - disk.free)) used", systemImage: "circle.fill")
+                    .foregroundStyle(tint)
+                Label("\(disk.size(disk.free)) free", systemImage: "circle.fill")
+                    .foregroundStyle(.secondary)
+                    .symbolRenderingMode(.hierarchical)
+                Spacer(minLength: 0)
+                Text("\(disk.size(disk.total)) total")
+                    .foregroundStyle(.secondary)
             }
-            .font(.caption.monospacedDigit())
-            Text("\(disk.size(disk.total)) total").font(.caption).foregroundStyle(.white.opacity(0.75))
-        }
-    }
-
-    @ViewBuilder private func usageLabels(_ disk: DeviceStorage) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(tint).frame(width: 8, height: 8)
-            Text("\(disk.size(disk.total - disk.free)) used")
-        }
-        HStack(spacing: 5) {
-            Circle().fill(.white.opacity(0.55)).frame(width: 8, height: 8)
-            Text("\(disk.size(disk.free)) free")
+            .font(.caption2.monospacedDigit())
+            .labelStyle(.titleAndIcon)
         }
     }
 }
 
-private struct AstralStarGlow: View {
-    let color: Color
-    let animated: Bool
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated)) { context in
-            let wave = animated ? (sin(context.date.timeIntervalSinceReferenceDate * 1.5) + 1) / 2 : 0.35
-            Image("AppIconPreview")
-                .resizable()
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: color.opacity(0.28 + wave * 0.42), radius: CGFloat(5 + wave * 8))
-                .scaleEffect(CGFloat(1 + wave * 0.035))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-// Read aggregate counters only. The host send right is released after each sample.
+// Read aggregate CPU counters only. The host send right is released after each sample.
 private enum AstralCounters {
     struct Snapshot: Sendable {
         let ticks: [UInt32]?
-        let memory: Double?
     }
 
     nonisolated static func read() -> Snapshot {
@@ -313,24 +340,7 @@ private enum AstralCounters {
         let t = cpu.cpu_ticks
         let ticks: [UInt32]? = cpuResult == KERN_SUCCESS && Int(cpuCount) >= cpuSize
             ? [t.0, t.1, t.2, t.3] : nil
-
-        var vm = vm_statistics64_data_t()
-        let vmSize = MemoryLayout<vm_statistics64_data_t>.stride / word
-        var vmCount = mach_msg_type_number_t(vmSize)
-        let result = withUnsafeMutablePointer(to: &vm) { p in
-            p.withMemoryRebound(to: integer_t.self, capacity: vmSize) {
-                host_statistics64(host, HOST_VM_INFO64, $0, &vmCount)
-            }
-        }
-        var pageSize: vm_size_t = 0
-        var memory: Double?
-        let capacity = Double(ProcessInfo.processInfo.physicalMemory)
-        if result == KERN_SUCCESS, Int(vmCount) >= vmSize, capacity > 0,
-           host_page_size(host, &pageSize) == KERN_SUCCESS, pageSize > 0 {
-            let pages = Double(vm.active_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)
-            memory = min(1, pages * Double(pageSize) / capacity)
-        }
-        return Snapshot(ticks: ticks, memory: memory)
+        return Snapshot(ticks: ticks)
     }
 
     static func utilization(_ previous: [UInt32]?, _ next: [UInt32]?) -> Double? {
@@ -346,72 +356,88 @@ struct AstralPerformanceView: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("astral.accent") private var accent = "Violet"
     @State private var cpu: [Double?] = []
-    @State private var ram: [Double?] = []
     private static let samples = 60
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            graph("CPU", values: cpu, tint: AstralPalette.color(accent))
-            Divider()
-            graph("RAM", values: ram, tint: .teal)
-            Text("Last 60 seconds • Device CPU and estimated RAM (active, wired and compressed).")
-                .font(.caption).foregroundStyle(.secondary)
+        let tint = AstralPalette.color(accent)
+        let latest = cpu.last ?? nil
+        let label = latest.map { "\(Int(($0 * 100).rounded()))%" }
+            ?? (cpu.count < 2 ? "Reading…" : "Unavailable")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("CPU usage", systemImage: "cpu")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(label)
+                    .font(.title3.monospacedDigit().weight(.semibold))
+            }
+            Canvas { context, size in
+                let inset: CGFloat = 4
+                let graphHeight = size.height - inset * 2
+                for fraction in [0.25, 0.5, 0.75] {
+                    let y = inset + CGFloat(fraction) * graphHeight
+                    var guide = Path()
+                    guide.move(to: CGPoint(x: 0, y: y))
+                    guide.addLine(to: CGPoint(x: size.width, y: y))
+                    context.stroke(guide, with: .color(.secondary.opacity(0.12)), lineWidth: 0.5)
+                }
+                var line = Path()
+                var area = Path()
+                var connected = false
+                var firstPoint = CGPoint.zero
+                var lastPoint = CGPoint.zero
+                for (index, value) in cpu.enumerated() {
+                    guard let value else { connected = false; continue }
+                    let x = (size.width) * CGFloat(60 - cpu.count + index) / 59
+                    let y = inset + graphHeight * CGFloat(1 - min(1, max(0, value)))
+                    let point = CGPoint(x: x, y: y)
+                    if connected {
+                        line.addLine(to: point)
+                        area.addLine(to: point)
+                    } else {
+                        line.move(to: point)
+                        area.move(to: CGPoint(x: x, y: size.height - inset))
+                        area.addLine(to: point)
+                        firstPoint = point
+                        connected = true
+                    }
+                    lastPoint = point
+                }
+                if connected && lastPoint != firstPoint {
+                    area.addLine(to: CGPoint(x: lastPoint.x, y: size.height - inset))
+                    area.closeSubpath()
+                    context.fill(area, with: .color(tint.opacity(0.14)))
+                }
+                context.stroke(line, with: .color(tint),
+                               style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                if connected {
+                    context.fill(Path(ellipseIn: CGRect(x: lastPoint.x - 3.5, y: lastPoint.y - 3.5,
+                                                        width: 7, height: 7)),
+                                 with: .color(tint))
+                }
+            }
+            .frame(height: 72)
+            Text("Last 60 seconds of device CPU activity.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("CPU usage"))
+        .accessibilityValue(Text(label))
         .task(id: phase) {
             guard phase == .active else { return }
             cpu.removeAll()
-            ram.removeAll()
             var previous: [UInt32]?
             while !Task.isCancelled {
                 let sample = await Task.detached(priority: .utility) { AstralCounters.read() }.value
                 guard !Task.isCancelled else { return }
                 cpu.append(AstralCounters.utilization(previous, sample.ticks))
-                ram.append(sample.memory)
                 previous = sample.ticks
-                if cpu.count > Self.samples { cpu.removeFirst(); ram.removeFirst() }
+                if cpu.count > Self.samples { cpu.removeFirst() }
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
         }
-    }
-
-    private func graph(_ title: String, values: [Double?], tint: Color) -> some View {
-        let latest = values.last ?? nil
-        let text = latest.map { "\(Int(($0 * 100).rounded()))%" } ?? (values.count < 2 ? "Reading…" : "Unavailable")
-        return VStack(spacing: 6) {
-            HStack {
-                Label(title, systemImage: title == "CPU" ? "cpu" : "memorychip")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(text).font(.subheadline.monospacedDigit().weight(.semibold))
-            }
-            Canvas { context, size in
-                for fraction in [0.0, 0.5, 1.0] {
-                    let y = 3 + CGFloat(fraction) * (size.height - 6)
-                    var guide = Path()
-                    guide.move(to: CGPoint(x: 0, y: y))
-                    guide.addLine(to: CGPoint(x: size.width, y: y))
-                    context.stroke(guide, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
-                }
-                var path = Path()
-                var connected = false
-                for (i, value) in values.enumerated() {
-                    guard let value else { connected = false; continue }
-                    let x = 3 + (size.width - 6) * CGFloat(60 - values.count + i) / 59
-                    let point = CGPoint(x: x, y: 3 + (size.height - 6) * CGFloat(1 - value))
-                    if connected { path.addLine(to: point) } else { path.move(to: point) }
-                    connected = true
-                    if i == values.count - 1 {
-                        context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
-                                     with: .color(tint))
-                    }
-                }
-                context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-            }
-            .frame(height: 52)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(text))
     }
 }

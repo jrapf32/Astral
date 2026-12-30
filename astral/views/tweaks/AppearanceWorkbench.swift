@@ -1,18 +1,5 @@
 import SwiftUI
 
-// App-only mockups. These settings never write to SpringBoard preferences.
-private struct AppearanceDraft: Codable, Equatable {
-    var columns = 4
-    var rows = 6
-    var dock = true
-    var glass = true
-    var tint = 0.59
-
-    var valid: Bool {
-        (3...6).contains(columns) && (4...8).contains(rows) && (0...1).contains(tint)
-    }
-}
-
 private struct AstralLayoutStore: Codable {
     let preview: AppearanceDraft
     var presets: [String: AppearanceDraft]
@@ -25,14 +12,20 @@ struct AppearanceWorkbench: View {
         initialPreset = preset
     }
 
+    @EnvironmentObject private var mgr: laramgr
     @AppStorage("lara.appearance.preview.v1") private var saved = Data()
     @State private var draft = AppearanceDraft()
     @State private var presets: [String: AppearanceDraft] = [:]
     @State private var name = ""
     @State private var message = ""
     @State private var loaded = false
+    @State private var applying = false
+    @State private var report: AstralLayoutReport?
 
     private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canApplyGrid: Bool { mgr.rcready && mgr.sbProc != nil && mgr.sbProc?.isBroken == false }
+    private var canApplyDock: Bool { mgr.vfsready || mgr.sbxready }
+    private var canApply: Bool { canApplyGrid || canApplyDock }
 
     var body: some View {
         Form {
@@ -44,12 +37,14 @@ struct AppearanceWorkbench: View {
             Section {
                 Stepper("Columns: \(draft.columns)", value: $draft.columns, in: 3...6)
                 Stepper("Rows: \(draft.rows)", value: $draft.rows, in: 4...8)
-                Toggle("Show dock", isOn: $draft.dock)
-                Toggle("Glass background", isOn: $draft.glass)
+                Toggle("Dock background", isOn: $draft.dock)
+                Toggle("Glass dock background", isOn: $draft.glass)
+                    .disabled(!draft.dock)
                 HStack {
                     Image(systemName: "paintpalette.fill").foregroundStyle(Color(hue: draft.tint, saturation: 0.75, brightness: 0.9))
-                    Slider(value: $draft.tint, in: 0...1) { Text("Tint") }
+                    Slider(value: $draft.tint, in: 0...1) { Text("Dock tint") }
                         .tint(Color(hue: draft.tint, saturation: 0.75, brightness: 0.9))
+                        .disabled(!draft.dock)
                 }
                 Button("Reset preview") {
                     draft = AppearanceDraft()
@@ -59,7 +54,47 @@ struct AppearanceWorkbench: View {
             } header: {
                 Label("Layout", systemImage: "square.grid.3x3")
             } footer: {
-                Text("This preview stays in Astral. Your Home Screen is unchanged.")
+                Text("Grid, dock background, glass and tint. Tap Apply to Device to write these settings through Astral's exploit session.")
+            }
+            Section {
+                Button {
+                    Task { await applyToDevice() }
+                } label: {
+                    HStack {
+                        if applying {
+                            ProgressView()
+                        }
+                        Text(applying ? "Applying…" : "Apply to Device")
+                    }
+                }
+                .disabled(applying || !canApply)
+
+                if !mgr.dsready {
+                    Text("Run Exploit on Home first.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    capability("Home Screen grid", ready: canApplyGrid,
+                               missing: "initialize SpringBoard RemoteCall on Home")
+                    capability("Dock background, tint and glass", ready: canApplyDock,
+                               missing: "initialize VFS or the sandbox escape")
+                }
+
+                if let report {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(report.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(report.errors.isEmpty ? Color.green : Color.orange)
+                        Text(report.message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            } header: {
+                Label("Device", systemImage: "ant")
+            } footer: {
+                Text("Uses the active exploit session. Dock and Liquid Glass changes require a respring.")
             }
             Section("Saved previews") {
                 TextField("Preset name", text: $name)
@@ -145,6 +180,26 @@ struct AppearanceWorkbench: View {
         }
     }
 
+    private func capability(_ name: String, ready: Bool, missing: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: ready ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(ready ? Color.green : Color.secondary)
+            Text(ready ? "\(name) ready" : "\(name) needs: \(missing)")
+                .font(.footnote)
+                .foregroundStyle(ready ? Color.secondary : Color.orange)
+        }
+    }
+
+    @MainActor
+    private func applyToDevice() async {
+        guard !applying else { return }
+        applying = true
+        defer { applying = false }
+        let result = await AstralLayoutBackend.apply(draft)
+        report = result
+        AstralLayoutBackend.present(result, mgr: mgr)
+    }
+
     private var mockup: some View {
         let tint = Color(hue: draft.tint, saturation: 0.7, brightness: 0.85)
         return VStack(spacing: 12) {
@@ -182,13 +237,19 @@ struct AppearanceWorkbench: View {
 }
 
 struct AstralLibrary: View {
+    @EnvironmentObject private var mgr: laramgr
     @AppStorage("lara.appearance.preview.v1") private var saved = Data()
     @State private var search = ""
     @State private var removal: String?
+    @State private var applyingKey: String?
 
     private var layouts: [String: AppearanceDraft] {
         guard let state = try? JSONDecoder().decode(AstralLayoutStore.self, from: saved) else { return [:] }
         return state.presets.filter { $0.value.valid }
+    }
+
+    private var canApply: Bool {
+        (mgr.rcready && mgr.sbProc != nil && mgr.sbProc?.isBroken == false) || mgr.vfsready || mgr.sbxready
     }
 
     var body: some View {
@@ -203,7 +264,7 @@ struct AstralLibrary: View {
                     AstralRow("Open Astral Studio", "wand.and.stars", detail: "Create a new layout")
                 }
             }
-            Section("Saved layouts") {
+            Section {
                 if all.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "square.stack.3d.up")
@@ -230,16 +291,43 @@ struct AstralLibrary: View {
                                     Text(key).font(.headline)
                                     Text(summary(layout)).font(.caption).foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                if applyingKey == key {
+                                    ProgressView()
+                                }
                             }
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            Button {
+                                apply(key, layout)
+                            } label: {
+                                Label("Apply", systemImage: "checkmark.circle")
+                            }
+                            .tint(.green)
+                            .disabled(applyingKey != nil || !canApply)
                         }
                         .swipeActions {
                             Button("Delete", role: .destructive) { removal = key }
                         }
                         .contextMenu {
+                            Button {
+                                apply(key, layout)
+                            } label: {
+                                Label("Apply to Device", systemImage: "checkmark.circle")
+                            }
+                            .disabled(applyingKey != nil || !canApply)
                             ShareLink(item: "\(key) · Astral Studio\n\(summary(layout))\nGlass: \(layout.glass ? "On" : "Off")\nTint: \(Int((layout.tint * 100).rounded()))%")
                             Button("Delete", role: .destructive) { removal = key }
                         }
                     }
+                }
+            } header: {
+                Text("Saved layouts")
+            } footer: {
+                if !canApply {
+                    Text("Run Exploit and initialize System and/or RemoteCall on Home before applying a layout.")
+                } else {
+                    Text("Swipe right on a layout or long press it to apply it to your device.")
                 }
             }
         }
@@ -257,6 +345,17 @@ struct AstralLibrary: View {
                 if let data = try? JSONEncoder().encode(state) { saved = data }
             }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @MainActor
+    private func apply(_ key: String, _ layout: AppearanceDraft) {
+        guard applyingKey == nil else { return }
+        applyingKey = key
+        Task { @MainActor in
+            let report = await AstralLayoutBackend.apply(layout)
+            applyingKey = nil
+            AstralLayoutBackend.present(report, mgr: mgr)
         }
     }
 

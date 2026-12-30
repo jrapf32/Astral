@@ -13,7 +13,7 @@ struct ContentView: View {
     @EnvironmentObject private var mgr: laramgr
     @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
-    
+
     @AppStorage("astral.home.performance") private var performanceExpanded = true
     @AppStorage("astral.home.device") private var deviceExpanded = true
     @AppStorage("astral.home.storage") private var storageExpanded = false
@@ -23,7 +23,7 @@ struct ContentView: View {
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
     @State private var initializing: Bool = false
-    
+
     var body: some View {
         NavigationStack {
             List {
@@ -35,47 +35,58 @@ struct ContentView: View {
                             dashboardNotice = AstralDashboardNotice(text: text)
                         }
                     }
-                    .listRowBackground(AstralCardBackground())
                 } header: {
                     VStack(spacing: 0) {
                         AstralUpdateHeader()
                         AstralDashboardHeader(title: "Device", expanded: $deviceExpanded)
                     }
                 }
+
+                ExploitSection
+
                 Section {
                     if performanceExpanded {
                         AstralPerformanceView()
                     }
                 } header: {
-                    AstralDashboardHeader(title: "Live performance", expanded: $performanceExpanded)
+                    AstralDashboardHeader(title: "Performance", expanded: $performanceExpanded)
                 }
+
                 Section {
                     if storageExpanded {
                         AstralStorageBreakdown()
-                        NavigationLink("Storage details") { LaraStorageView() }
+                        NavigationLink {
+                            LaraStorageView()
+                        } label: {
+                            Label("Storage details", systemImage: "internaldrive")
+                        }
                     }
                 } header: {
                     AstralDashboardHeader(title: "Astral app data", expanded: $storageExpanded)
                 }
+
                 Section {
                     if shortcutsExpanded {
                         NavigationLink {
                             AppearanceWorkbench()
                         } label: {
-                            AstralRow("Astral Studio", "wand.and.stars", detail: "Preview a Home Screen layout")
+                            AstralRow("Astral Studio", "wand.and.stars",
+                                      detail: "Preview and apply a Home Screen layout")
                         }
                         NavigationLink {
                             AstralLibrary()
                         } label: {
-                            AstralRow("Saved Layouts", "square.stack.fill", detail: "Browse your presets")
+                            AstralRow("Saved Layouts", "square.stack.fill",
+                                      detail: "Browse your saved presets")
                         }
                     }
                 } header: {
-                    AstralDashboardHeader(title: "Shortcuts", expanded: $shortcutsExpanded)
+                    AstralDashboardHeader(title: "Studio", expanded: $shortcutsExpanded)
                 }
-                ExploitSection
+
                 ActionsSection
                 DebugSection
+
                 if selectedlogsdisplaymode == .content {
                     InlineLogSection(logger: globallogger)
                 }
@@ -113,24 +124,7 @@ struct ContentView: View {
             }
         }
     }
-    
-    private var methodInitialized: Bool {
-        switch selectedmethod {
-        case .hybrid: return mgr.vfsready && mgr.sbxready
-        case .vfs: return mgr.vfsready
-        case .sbx: return mgr.sbxready
-        }
-    }
-    
-    private var allInitialized: Bool {
-        mgr.dsready && methodInitialized
-    }
-    
-    private var initializeDisabled: Bool {
-        initializing || mgr.dsrunning || mgr.vfsrunning || mgr.sbxrunning ||
-        isdebugged() || allInitialized || (mgr.dsready && !mgr.hasOffsets)
-    }
-    
+
     private func initialize() {
         guard !initializing else { return }
         initializing = true
@@ -149,7 +143,7 @@ struct ContentView: View {
             continueInitialization()
         }
     }
-    
+
     private func continueInitialization() {
         guard mgr.dsready, mgr.hasOffsets else {
             initializing = false
@@ -188,19 +182,19 @@ struct ContentView: View {
             }
         }
     }
-    
+
     private func runVFSInitialization() {
         mgr.vfsinit { _ in
             DispatchQueue.main.async { initializing = false }
         }
     }
-    
+
     private func runSandboxEscape() {
         mgr.sbxescape { _ in
             DispatchQueue.main.async { initializing = false }
         }
     }
-    
+
     private func fetchKernelcache() {
         guard !dlingkcache else { return }
         dlingkcache = true
@@ -223,148 +217,49 @@ struct ContentView: View {
             }
         }
     }
-    
+
     private var ExploitSection: some View {
         Section {
-            if !mgr.hasOffsets {
-                PlainAlert(title: "No offsets found!", icon: "exclamationmark.triangle.fill", text: "Kernelcache offsets are missing. Tap Initialize, then fetch the kernelcache once the kernel is ready.")
-            }
-            ExploitStatusCard()
-            initializeRow
-            if !mgr.hasOffsets {
-                fetchKernelcacheRow
-            }
-            #if !DISABLE_REMOTECALL
-            remoteCallRows
-            #endif
+            ExploitStatusCard(initializing: initializing,
+                              dlingkcache: dlingkcache,
+                              onInitialize: initialize,
+                              onFetchKernelcache: fetchKernelcache)
         } header: {
-            HeaderLabel(text: "Exploit & RemoteCall", icon: "bolt.shield.fill")
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                #if !DISABLE_REMOTECALL
-                if let error = mgr.rcLastError ?? mgr.sbProc?.lastError {
-                    Text("Error: \(error)")
-                        .foregroundColor(.red)
-                }
-                if RemoteCall.isLiveContainerRuntime() && !RemoteCall.isLiveProcessRuntime() {
-                    Text("RemoteCall needs a PAC-enabled LiveContainer launch context. The main exploit may still work when RemoteCall is unavailable.")
-                }
-                #endif
-                if isdebugged() {
-                    Text("Not available while a debugger is attached.")
-                }
-                #if !DISABLE_REMOTECALL
-                Text("RemoteCall is relatively unstable and may not work properly.")
-                if isIOS16() {
-                    Text("iOS 16 tip: Open Control Center after tapping Initialize RemoteCall. This significantly improves the success rate and speed.")
-                        .fontWeight(.semibold)
-                        .foregroundColor(.orange)
-                    Text("If initialization fails after about 2 minutes, respring, relaunch Astral, and try again.")
-                        .fontWeight(.semibold)
-                        .foregroundColor(.red)
-                }
-                #endif
-            }
-            .font(.footnote)
+            AstralSectionHeader(title: "Exploit & RemoteCall")
         }
     }
-    
-    private var initializeRow: some View {
-        LabeledContent(content: {
-            if initializing || mgr.dsrunning || mgr.vfsrunning || mgr.sbxrunning {
-                HStack {
-                    Text("Running...")
-                    ProgressView()
-                }
-            } else if allInitialized {
-                Image(systemName: "checkmark.circle")
-            } else if mgr.dsattempted && mgr.dsfailed {
-                Image(systemName: "xmark.circle")
-            } else if mgr.dsready && (mgr.vfsattempted && mgr.vfsfailed || mgr.sbxattempted && mgr.sbxfailed) {
-                Image(systemName: "xmark.circle")
-            }
-        }) {
-            Button("Initialize", action: initialize)
-                .disabled(initializeDisabled)
-        }
-    }
-    
-    private var fetchKernelcacheRow: some View {
-        Button(action: fetchKernelcache) {
-            if dlingkcache {
-                HStack {
-                    Text("Fetching Kernelcache...")
-                    Spacer()
-                    ProgressView()
-                }
-            } else {
-                Text("Fetch Kernelcache")
-            }
-        }
-        .disabled(dlingkcache || !mgr.dsready)
-    }
-    
-    #if !DISABLE_REMOTECALL
-    @ViewBuilder
-    private var remoteCallRows: some View {
-        LabeledContent(content: {
-            if mgr.rcready {
-                Image(systemName: "checkmark.circle")
-            } else if mgr.rcrunning {
-                HStack {
-                    Text("Running...")
-                    ProgressView()
-                }
-            } else if mgr.rcfailed {
-                Image(systemName: "xmark.circle")
-            }
-        }) {
-            Button("Initialize RemoteCall", action: {
-                mgr.rcinit(process: "SpringBoard", migbypass: false) { success in
-                    if success {
-                        mgr.logmsg("rc init succeeded!")
-                        let pid = mgr.rccall(name: "getpid")
-                        mgr.logmsg("remote getpid() returned: \(pid)")
-                    } else {
-                        mgr.logmsg("rc init failed")
-                        mgr.rcfailed = true
-                    }
-                }
-            })
-            .disabled(!mgr.dsready || isdebugged() || mgr.rcrunning || mgr.rcready)
-        }
 
-        if mgr.rcready {
-            Button("Destroy RemoteCall", role: .destructive, action: {
-                mgr.rcdestroy()
-            })
-        }
-    }
-    #endif
-    
     private var ActionsSection: some View {
-        Section(header: HeaderLabel(text: "Actions", icon: "wrench.and.screwdriver")) {
-            Button("Respring", action: {
+        Section {
+            Button(action: {
                 mgr.respring()
-            })
-            
-            Button("Panic!", action: {
-                mgr.panic()
-            })
-            
-            if isdebugged() {
-                Button("Detach Debugger", action: {
-                    exit(0)
-                })
+            }) {
+                Label("Respring", systemImage: "arrow.clockwise")
             }
+
+            Button(role: .destructive, action: {
+                mgr.panic()
+            }) {
+                Label("Panic", systemImage: "exclamationmark.triangle")
+            }
+
+            if isdebugged() {
+                Button(action: {
+                    exit(0)
+                }) {
+                    Label("Detach Debugger", systemImage: "ladybug")
+                }
+            }
+        } header: {
+            AstralSectionHeader(title: "Actions")
         }
     }
-    
+
     private var DebugSection: some View {
         Group {
             if weonadebugbuild_pjbweouttahereexclamationmark {
                 if mgr.dsready {
-                    Section(header: HeaderLabel(text: "Debug Only", icon: "ant")) {
+                    Section {
                         LabeledContent("kernel_base") {
                             Text(String(format: "0x%llx", mgr.kernbase))
                                 .font(.system(.body, design: .monospaced))
@@ -375,6 +270,8 @@ struct ContentView: View {
                                 .font(.system(.body, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
+                    } header: {
+                        AstralSectionHeader(title: "Debug Only")
                     }
                 }
             }
@@ -387,182 +284,381 @@ struct ContentView: View {
         .environmentObject(laramgr())
 }
 
-private struct ExploitStage {
+private struct AstralSectionHeader: View {
     let title: String
-    let detail: String
-    let percent: Int
-    let indeterminate: Bool
-    let failed: Bool
-    let statusText: String
-    let accessibilityLabel: String
+
+    var body: some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+    }
 }
 
 private struct ExploitStatusCard: View {
     @EnvironmentObject private var mgr: laramgr
-    @State private var expanded = true
+    @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
+    @AppStorage("astral.accent") private var accent = "Violet"
+    let initializing: Bool
+    let dlingkcache: Bool
+    let onInitialize: () -> Void
+    let onFetchKernelcache: () -> Void
     @State private var failureDismissed = false
     @State private var copiedLogs = false
+    @State private var showInfo = false
 
-    private var stage: ExploitStage {
-        if mgr.dsrunning {
-            let value = Int((min(max(mgr.dsprogress, 0), 1) * 100).rounded())
-            return ExploitStage(
-                title: "Kernel exploit",
-                detail: "Running the kernel exploit…",
-                percent: value, indeterminate: false, failed: false,
-                statusText: "\(value)%", accessibilityLabel: "Kernel exploit progress"
-            )
+    private var accentColor: Color { AstralPalette.color(accent) }
+
+    private var methodReady: Bool {
+        switch selectedmethod {
+        case .hybrid: return mgr.vfsready && mgr.sbxready
+        case .vfs: return mgr.vfsready
+        case .sbx: return mgr.sbxready
         }
-        if mgr.vfsrunning {
-            let value = Int((min(max(mgr.vfsprogress, 0), 1) * 100).rounded())
-            return ExploitStage(
-                title: "Initializing VFS",
-                detail: "Preparing file system access through the exploit…",
-                percent: value, indeterminate: false, failed: false,
-                statusText: "\(value)%", accessibilityLabel: "VFS initialization progress"
-            )
-        }
-        if mgr.sbxrunning {
-            return ExploitStage(
-                title: "Sandbox escape",
-                detail: "Applying the SpringBoard sandbox token…",
-                percent: 0, indeterminate: true, failed: false,
-                statusText: "Working", accessibilityLabel: "Sandbox escape progress"
-            )
-        }
-        if mgr.rcrunning {
-            return ExploitStage(
-                title: "Initializing RemoteCall",
-                detail: "Connecting to SpringBoard…",
-                percent: 0, indeterminate: true, failed: false,
-                statusText: "Working", accessibilityLabel: "RemoteCall initialization progress"
-            )
-        }
-        if mgr.dsattempted && mgr.dsfailed && !mgr.dsready {
-            let value = Int((min(max(mgr.dsprogress, 0), 1) * 100).rounded())
-            return ExploitStage(
-                title: "Kernel exploit failed",
-                detail: "Check the log, then try Initialize again.",
-                percent: value, indeterminate: false, failed: true,
-                statusText: "Failed", accessibilityLabel: "Kernel exploit progress"
-            )
-        }
-        if mgr.vfsattempted && mgr.vfsfailed && !mgr.vfsready && mgr.dsready {
-            return ExploitStage(
-                title: "VFS initialization failed",
-                detail: "Check the log, then try Initialize again.",
-                percent: 100, indeterminate: false, failed: true,
-                statusText: "Failed", accessibilityLabel: "VFS initialization progress"
-            )
-        }
-        if mgr.sbxattempted && mgr.sbxfailed && !mgr.sbxready && mgr.dsready {
-            return ExploitStage(
-                title: "Sandbox escape failed",
-                detail: "Check the log, then try Initialize again.",
-                percent: 100, indeterminate: false, failed: true,
-                statusText: "Failed", accessibilityLabel: "Sandbox escape progress"
-            )
-        }
-        if mgr.rcfailed && !mgr.rcready && mgr.dsready {
-            return ExploitStage(
-                title: "RemoteCall failed",
-                detail: mgr.rcLastError ?? "Check the log, then try Initialize RemoteCall again.",
-                percent: 100, indeterminate: false, failed: true,
-                statusText: "Failed", accessibilityLabel: "RemoteCall initialization progress"
-            )
-        }
-        if mgr.dsready {
-            let detail: String
-            if !mgr.hasOffsets {
-                detail = "Fetch the kernelcache below to finish preparing the session."
-            } else if mgr.vfsready || mgr.sbxready {
-                detail = "Kernel and system access are ready. Open Astral Studio to apply tweaks."
-            } else {
-                detail = "Kernel access is ready. Tap Initialize below to finish setup."
-            }
-            return ExploitStage(
-                title: "Exploit ready",
-                detail: detail,
-                percent: 100, indeterminate: false, failed: false,
-                statusText: "Ready", accessibilityLabel: "Exploit progress"
-            )
-        }
-        return ExploitStage(
-            title: "Not started",
-            detail: "Use Initialize below to connect Astral to the kernel session.",
-            percent: 0, indeterminate: false, failed: false,
-            statusText: "Idle", accessibilityLabel: "Exploit progress"
-        )
     }
 
+    private var exploitRunning: Bool {
+        initializing || mgr.dsrunning || mgr.vfsrunning || mgr.sbxrunning
+    }
+
+    private var kernelFailed: Bool {
+        !mgr.dsrunning && mgr.dsattempted && mgr.dsfailed && !mgr.dsready
+    }
+    private var vfsFailed: Bool {
+        !mgr.vfsrunning && mgr.vfsattempted && mgr.vfsfailed && !mgr.vfsready && mgr.dsready
+    }
+    private var sbxFailed: Bool {
+        !mgr.sbxrunning && mgr.sbxattempted && mgr.sbxfailed && !mgr.sbxready && mgr.dsready
+    }
+    private var exploitFailed: Bool { !exploitRunning && (kernelFailed || vfsFailed || sbxFailed) }
+    private var exploitReady: Bool { mgr.dsready && methodReady && !exploitFailed }
+
+    private var exploitColor: Color {
+        if exploitFailed { return .red }
+        if exploitRunning { return accentColor }
+        if exploitReady { return .green }
+        if mgr.dsready { return .orange }
+        return .secondary
+    }
+
+    private var exploitSymbol: String {
+        if exploitFailed { return "exclamationmark.triangle.fill" }
+        if exploitReady { return "checkmark.shield.fill" }
+        return "bolt.shield.fill"
+    }
+
+    private var exploitDetail: String {
+        if exploitFailed { return "Failed" }
+        if exploitRunning {
+            return exploitIndeterminate ? "Running" : "Running · \(exploitPercent)%"
+        }
+        if exploitReady { return "Ready" }
+        if mgr.dsready && !mgr.hasOffsets { return "Kernel ready · Fetch kernelcache" }
+        if mgr.dsready { return "Kernel ready" }
+        return "Not initialized"
+    }
+
+    private var exploitPercent: Int {
+        if mgr.dsrunning {
+            return Int((min(max(mgr.dsprogress, 0), 1) * 100).rounded())
+        }
+        if mgr.vfsrunning {
+            return Int((min(max(mgr.vfsprogress, 0), 1) * 100).rounded())
+        }
+        return 0
+    }
+
+    private var exploitIndeterminate: Bool {
+        mgr.sbxrunning || (initializing && !mgr.dsrunning && !mgr.vfsrunning && !mgr.sbxrunning)
+    }
+
+    private var initializeDisabled: Bool {
+        initializing || mgr.dsrunning || mgr.vfsrunning || mgr.sbxrunning ||
+        isdebugged() || exploitReady || (mgr.dsready && !mgr.hasOffsets)
+    }
+
+    private var rcRunning: Bool { mgr.rcrunning }
+    private var rcFailed: Bool { !mgr.rcready && mgr.rcfailed && !mgr.rcrunning }
+
+    private var rcColor: Color {
+        if rcFailed { return .red }
+        if rcRunning { return accentColor }
+        if mgr.rcready { return .green }
+        return .secondary
+    }
+
+    private var rcSymbol: String {
+        if rcFailed { return "exclamationmark.triangle.fill" }
+        if mgr.rcready { return "antenna.radiowaves.left.and.right" }
+        return "antenna.radiowaves.left.and.right.slash"
+    }
+
+    private var rcDetail: String {
+        if rcFailed { return "Initialization failed" }
+        if rcRunning { return "Connecting…" }
+        if mgr.rcready { return "Connected to SpringBoard" }
+        return "Not initialized"
+    }
+
+    private var anyFailure: Bool { exploitFailed || rcFailed }
+
     private var failureHeadline: String {
-        if mgr.dsattempted && mgr.dsfailed && !mgr.dsrunning { return "Kernel exploit failed" }
-        if mgr.vfsattempted && mgr.vfsfailed && !mgr.vfsrunning { return "VFS initialization failed" }
-        if mgr.sbxattempted && mgr.sbxfailed && !mgr.sbxrunning { return "Sandbox escape failed" }
+        if kernelFailed { return "Kernel exploit failed" }
+        if vfsFailed { return "VFS initialization failed" }
+        if sbxFailed { return "Sandbox escape failed" }
         return "RemoteCall failed"
     }
 
     private var failureMessage: String {
-        if mgr.dsattempted && mgr.dsfailed && !mgr.dsrunning {
+        if kernelFailed {
             return "The kernel exploit did not complete. Check the logs, then try again."
         }
-        if mgr.vfsattempted && mgr.vfsfailed && !mgr.vfsrunning {
+        if vfsFailed {
             return "The VFS was not initialized. Check the logs, then try again."
         }
-        if mgr.sbxattempted && mgr.sbxfailed && !mgr.sbxrunning {
+        if sbxFailed {
             return "The sandbox escape did not complete. Check the logs, then try again."
         }
         if let error = mgr.rcLastError, !error.isEmpty { return error }
         return "RemoteCall did not initialize. Check the logs, then try again."
     }
 
+    private var remoteCallInfoText: String {
+        var lines: [String] = []
+        if let error = mgr.rcLastError ?? mgr.sbProc?.lastError, !error.isEmpty {
+            lines.append("Error: \(error)")
+        }
+        lines.append("RemoteCall is relatively unstable and may not work properly.")
+        if RemoteCall.isLiveContainerRuntime() && !RemoteCall.isLiveProcessRuntime() {
+            lines.append("RemoteCall needs a PAC-enabled LiveContainer launch context. The main exploit may still work when RemoteCall is unavailable.")
+        }
+        if isdebugged() {
+            lines.append("Not available while a debugger is attached.")
+        }
+        if isIOS16() {
+            lines.append("iOS 16 tip: Open Control Center after tapping Initialize RemoteCall. This significantly improves the success rate and speed.")
+            lines.append("If initialization fails after about 2 minutes, respring, relaunch Astral, and try again.")
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
     var body: some View {
-        let snapshot = stage
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-            } label: {
-                HStack {
-                    Label("Exploit status",
-                          systemImage: snapshot.failed ? "exclamationmark.triangle.fill" : "bolt.shield.fill")
-                        .foregroundStyle(snapshot.failed ? Color.red : Color.primary)
-                    Spacer()
-                    Text(snapshot.statusText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(snapshot.failed ? Color.red : Color.secondary)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.bold())
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 12) {
+            statusRow(
+                symbol: exploitSymbol,
+                color: exploitColor,
+                title: "Exploit",
+                detail: exploitDetail,
+                detailColor: exploitFailed ? .red : .secondary,
+                action: { AnyView(exploitAction) }
+            )
+
+            if exploitRunning {
+                progressRow(percent: exploitPercent, indeterminate: exploitIndeterminate)
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(Text(expanded ? "Expanded" : "Collapsed"))
 
-            if expanded {
-                AstralProgress(percent: snapshot.percent, failed: snapshot.failed,
-                               indeterminate: snapshot.indeterminate,
-                               accessibilityTitle: snapshot.accessibilityLabel)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.title).font(.subheadline.weight(.semibold))
-                    Text(snapshot.detail).font(.footnote).foregroundStyle(.secondary)
-                }
-                .padding(.bottom, 4)
+            Divider()
 
-                if snapshot.failed && !failureDismissed {
-                    failurePane
+            statusRow(
+                symbol: rcSymbol,
+                color: rcColor,
+                title: "RemoteCall",
+                detail: rcDetail,
+                detailColor: rcFailed ? .red : .secondary,
+                action: {
+                    AnyView(
+                        HStack(spacing: 6) {
+                            Button {
+                                showInfo = true
+                            } label: {
+                                Image(systemName: "info.circle")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("RemoteCall information")
+                            rcAction
+                        }
+                    )
                 }
+            )
+
+            if rcRunning {
+                progressRow(percent: nil, indeterminate: true)
+            }
+
+            if anyFailure && !failureDismissed {
+                Divider()
+                failurePane
             }
         }
-        .onChange(of: snapshot.failed) { isFailed in
-            if isFailed { expanded = true }
+        .padding(.vertical, 4)
+        .onChange(of: anyFailure) { isFailed in
+            if isFailed { failureDismissed = false }
+        }
+        .onChange(of: exploitRunning || rcRunning) { running in
+            if running { failureDismissed = false }
+        }
+        .sheet(isPresented: $showInfo) {
+            NavigationStack {
+                ScrollView {
+                    Text(remoteCallInfoText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .astralSurface()
+                .navigationTitle("RemoteCall")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showInfo = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func statusRow(symbol: String, color: Color, title: String, detail: String,
+                           detailColor: Color, action: () -> AnyView) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(detailColor == .secondary ? Color.secondary : detailColor)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            action()
+        }
+    }
+
+    @ViewBuilder private var exploitAction: some View {
+        if exploitReady {
+            Label("Ready", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.green)
+                .labelStyle(.titleAndIcon)
+        } else if mgr.dsready && !mgr.hasOffsets {
+            Button {
+                onFetchKernelcache()
+            } label: {
+                HStack(spacing: 5) {
+                    if dlingkcache {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(dlingkcache ? "Fetching" : "Kernelcache")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(accentColor)
+            .disabled(dlingkcache)
+        } else if exploitRunning {
+            Button {} label: {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Running")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(accentColor)
+            .disabled(true)
+        } else {
+            Button("Initialize") {
+                onInitialize()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(accentColor)
+            .disabled(initializeDisabled)
+        }
+    }
+
+    @ViewBuilder private var rcAction: some View {
+        if mgr.rcready {
+            Button("Remove") {
+                mgr.rcdestroy()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(.red)
+        } else if rcRunning {
+            Button {} label: {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Connecting")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(accentColor)
+            .disabled(true)
+        } else {
+            Button("Initialize") {
+                initializeRemoteCall()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(accentColor)
+            .disabled(!mgr.dsready || isdebugged() || mgr.rcrunning || mgr.rcready)
+        }
+    }
+
+    private func progressRow(percent: Int?, indeterminate: Bool) -> some View {
+        HStack(spacing: 8) {
+            if indeterminate {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(accentColor)
+                Text("…")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+            } else {
+                let value = min(100, max(0, percent ?? 0))
+                ProgressView(value: Double(value), total: 100)
+                    .tint(accentColor)
+                Text("\(value)%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+            }
+        }
+        .padding(.leading, 46)
+    }
+
+    private func initializeRemoteCall() {
+        mgr.rcinit(process: "SpringBoard", migbypass: false) { success in
+            if success {
+                mgr.logmsg("rc init succeeded!")
+                let pid = mgr.rccall(name: "getpid")
+                mgr.logmsg("remote getpid() returned: \(pid)")
+            } else {
+                mgr.logmsg("rc init failed")
+                mgr.rcfailed = true
+            }
         }
     }
 
     private var failurePane: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 Label(failureHeadline, systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.red)
@@ -571,10 +667,10 @@ private struct ExploitStatusCard: View {
                     failureDismissed = true
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption.bold())
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 28, height: 28)
-                        .background(Color.secondary.opacity(0.14), in: Circle())
+                        .background(Color.secondary.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss failure")
@@ -591,17 +687,13 @@ private struct ExploitStatusCard: View {
                 Label(copiedLogs ? "Copied" : "Copy Logs",
                       systemImage: copiedLogs ? "checkmark" : "doc.on.doc")
             }
-            .font(.footnote.weight(.medium))
             .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(.red)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.red.opacity(0.28))
-                .allowsHitTesting(false)
-        }
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func copyLogs() {
@@ -615,89 +707,6 @@ private struct ExploitStatusCard: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             copiedLogs = false
         }
-    }
-}
-
-private struct AstralProgress: View {
-    let percent: Int
-    var failed = false
-    var indeterminate = false
-    var accessibilityTitle = "Progress"
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shake = false
-
-    private var value: Int { min(100, max(0, percent)) }
-    private var complete: Bool { !failed && !indeterminate && value == 100 }
-    @AppStorage("astral.accent") private var accent = "Violet"
-    private var highlight: Color { AstralPalette.color(accent) }
-    private var color: Color { failed ? .red : complete ? .green : highlight }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                if failed {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-                } else if complete {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                } else if reduceMotion {
-                    Image(systemName: "hourglass").foregroundStyle(highlight)
-                } else {
-                    ProgressView().progressViewStyle(.circular).tint(highlight)
-                }
-            }
-            .font(.title3)
-            .frame(width: 24, height: 24)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: complete)
-
-            Group {
-                if indeterminate {
-                    ProgressView().progressViewStyle(.linear).tint(highlight)
-                } else {
-                    GeometryReader { proxy in
-                        let width = proxy.size.width * CGFloat(value) / 100
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.15))
-                            Capsule().fill(color).frame(width: max(0, width))
-                            if !failed && !complete && value > 0 {
-                                Circle().fill(highlight)
-                                    .shadow(color: highlight, radius: 4)
-                                    .offset(x: max(0, width - 4))
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .linear(duration: 0.08), value: value)
-                    }
-                }
-            }
-            .frame(height: 4)
-
-            Text(indeterminate ? "…" : "\(value)%")
-                .font(.subheadline.monospacedDigit().weight(.medium))
-                .foregroundStyle(failed || complete ? color : Color.white)
-                .fixedSize()
-                .frame(minWidth: 48, alignment: .trailing)
-        }
-        .padding(16)
-        .background(Color(white: 0.115), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .offset(x: shake ? 3 : 0)
-        .onChange(of: failed) { error in
-            guard error && !reduceMotion else { return }
-            withAnimation(.linear(duration: 0.055).repeatCount(5, autoreverses: true)) { shake = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { shake = false }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(failed ? "\(accessibilityTitle) failed" : complete ? "\(accessibilityTitle) complete" : accessibilityTitle))
-        .accessibilityValue(Text(indeterminate ? "Working" : "\(value) percent"))
-    }
-}
-
-private struct AstralCardBackground: View {
-    @AppStorage("astral.accent") private var accent = "Violet"
-
-    var body: some View {
-        let color = AstralPalette.color(accent)
-        LinearGradient(colors: [color.opacity(0.50), color.opacity(0.14), .clear],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-            .background(Color.black)
     }
 }
 
@@ -743,15 +752,19 @@ private struct AstralDashboardHeader: View {
         Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
         } label: {
-            HStack {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(expanded ? 0 : -90))
                     .accessibilityHidden(true)
             }
             .textCase(nil)
-            .frame(minHeight: 44)
+            .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

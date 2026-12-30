@@ -2192,6 +2192,29 @@ static bool arrange_homescreen_pages(uint64_t iconCtrl, int preferredCols,
     return changed > 0 && moved >= 0;
 }
 
+// Change only the Home Screen grid. The dock keeps its existing icon count,
+// and pages are never rearranged. Used by Astral Studio so saved layouts do
+// not silently reset dock columns or move apps.
+bool ch_sbcustomizer_apply_grid(int hsCols, int hsRows)
+{
+    uint32_t oldSettleUS = r_settle_us(0);
+    hsCols = clamp(hsCols, 3, 7);
+    hsRows = clamp(hsRows, 4, 8);
+    ch_logf("[SBC] === grid entry === hs=%dx%d\n", hsCols, hsRows);
+    bool ok = false;
+    do {
+        usleep(100000);
+        uint64_t cls = r_class("SBIconController");
+        if (!cls) { ch_logf("[SBC] SBIconController missing\n"); break; }
+        uint64_t iconCtrl = r_msg2(cls, "sharedInstance", 0, 0, 0, 0);
+        if (!iconCtrl) { ch_logf("[SBC] +sharedInstance nil\n"); break; }
+        ok = patch_homescreen_grid(iconCtrl, hsCols, hsRows, false);
+        if (!ok) ch_logf("[SBC] grid not confirmed: hs=%dx%d\n", hsCols, hsRows);
+    } while (0);
+    r_settle_us(oldSettleUS);
+    return ok;
+}
+
 bool ch_sbcustomizer_apply(int dockIcons, int hsCols, int hsRows, bool hideLabels,
                                    bool arrangePages, int firstPageIcons, int otherPageIcons,
                                    bool autoDockApp, const char *dockAppBundleID)

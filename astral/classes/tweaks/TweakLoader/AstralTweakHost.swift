@@ -2,7 +2,7 @@ import Foundation
 
 enum LaraEffect: Equatable, Sendable {
     case columns(Int), scale(Double), radius(Double?), hideLabels(Bool)
-    case theme(String, enabled: Bool)
+    case customIcons(IconTheme, enabled: Bool)
     case gravity(Gravity?)
     case snow(Snow?), iconBounce(Double?), cylinder(Cylinder?)
     case milkyway(Bool)
@@ -38,7 +38,6 @@ final class LaraTweakHost: TweakHost {
         case radius = "ch_layout_icon_radius"
         case columns = "ch_sbc_cols"
         case hideLabels = "ch_sbc_hide_labels"
-        case theme = "SnowBoardLiteEnabled"
 
         var recordKey: String {
             switch self {
@@ -46,17 +45,15 @@ final class LaraTweakHost: TweakHost {
             case .radius: return "TweakLoader.radiusOverride"
             case .columns: return "TweakLoader.columnsOverride"
             case .hideLabels: return "TweakLoader.hideLabelsOverride"
-            case .theme: return "TweakLoader.themeOverride"
             }
         }
 
-        func effect(_ value: NSNumber?, themeID: String) -> LaraEffect {
+        func effect(_ value: NSNumber?) -> LaraEffect {
             switch self {
             case .scale: return .scale((value?.doubleValue ?? 100) / 100)
             case .radius: return .radius(value?.doubleValue)
             case .columns: return .columns(value?.intValue ?? 4)
             case .hideLabels: return .hideLabels(value?.boolValue ?? false)
-            case .theme: return .theme(themeID, enabled: value?.boolValue ?? false)
             }
         }
     }
@@ -97,7 +94,6 @@ final class LaraTweakHost: TweakHost {
         var current: NSNumber?
         var last: NSNumber?
         var original: NSNumber?
-        var themeID: String?
     }
 
     private struct Step {
@@ -129,11 +125,12 @@ final class LaraTweakHost: TweakHost {
     var confirmed: Bool { !needsRecovery && lastTarget != nil && lastTarget === runner.target }
     private(set) var status: [Preference: Status] = [:]
     private(set) var gravity: LaraEffect.Gravity?
-    var selectedTheme: String? { defaults.string(forKey: "SnowBoardLiteSelectedThemeID") }
+    private var currentIcons: IconTheme?
+    private var currentIconsEnabled = false
     var isAvailable: Bool { runner.target != nil }
     var name: String {
         if needsRecovery { return "Check device · Rollback incomplete" }
-        let managed = gravity != nil || plugins != Plugins() || status.values.contains(where: \.isSaved)
+        let managed = gravity != nil || plugins != Plugins() || currentIconsEnabled || status.values.contains(where: \.isSaved)
         if !confirmed && managed {
             return "Device unconfirmed · Reapply"
         }
@@ -171,8 +168,7 @@ final class LaraTweakHost: TweakHost {
     private func read(_ key: Preference) -> Value {
         let record = defaults.dictionary(forKey: key.recordKey)
         return Value(current: defaults.object(forKey: key.rawValue) as? NSNumber,
-                     last: record?["last"] as? NSNumber, original: record?["original"] as? NSNumber,
-                     themeID: record?["themeID"] as? String)
+                     last: record?["last"] as? NSNumber, original: record?["original"] as? NSNumber)
     }
 
     private func write(_ value: Value, to key: Preference) {
@@ -180,7 +176,6 @@ final class LaraTweakHost: TweakHost {
         if let last = value.last {
             var record: [String: Any] = ["last": last]
             record["original"] = value.original
-            record["themeID"] = value.themeID
             defaults.set(record, forKey: key.recordKey)
         } else {
             defaults.removeObject(forKey: key.recordKey)
@@ -209,9 +204,7 @@ final class LaraTweakHost: TweakHost {
 
         func plan(_ key: Preference, _ value: NSNumber?, supported: Bool = true, relayout: Bool = false) {
             guard let old = before[key] else { return }
-            let id = snapshot.deviceThemeID ?? old.themeID ?? ""
-            let owned = old.last != nil && old.current == old.last &&
-                (key != .theme || old.themeID == selectedTheme)
+            let owned = old.last != nil && old.current == old.last
             let next: Value
             if let value, supported {
                 if old.last == value && !owned {
@@ -220,8 +213,8 @@ final class LaraTweakHost: TweakHost {
                 }
                 nextStatus[key] = .saved(value)
                 if !newSession && !relayout && old.last == value { return }
-                next = Value(current: value, last: value, original: owned ? old.original : old.current,
-                             themeID: key == .theme ? id : nil)
+                next = Value(current: value, last: value,
+                             original: owned ? old.original : old.current)
             } else {
                 nextStatus[key] = supported ? .inactive : .outsideRange
                 next = Value(current: owned ? old.original : old.current)
@@ -229,8 +222,8 @@ final class LaraTweakHost: TweakHost {
                 guard owned else { return }
             }
             after[key] = next
-            steps.append(Step(key: key, apply: key.effect(next.current, themeID: id),
-                              undo: key.effect(old.current, themeID: id)))
+            steps.append(Step(key: key, apply: key.effect(next.current),
+                              undo: key.effect(old.current)))
         }
 
         // Grid relayout can reset scale and labels. Apply these in the same
@@ -246,20 +239,6 @@ final class LaraTweakHost: TweakHost {
              supported: radius.map { (0...30).contains($0) } ?? true, relayout: !steps.isEmpty)
         plan(.hideLabels, settings[.hideLabels].flatMap(Bool.init).map(NSNumber.init(value:)),
              relayout: !steps.isEmpty && settings[.hideLabels] == "true")
-
-        if let id = snapshot.deviceThemeID, let old = before[.theme] {
-            if old.last == nil {
-                guard !id.isEmpty, id == selectedTheme, old.current?.boolValue != true else {
-                    throw LoaderError("Select a theme and restore any active theme in SnowBoard Lite first.")
-                }
-            } else if id != old.themeID {
-                throw LoaderError("Unlink the previous SnowBoard Lite theme first.")
-            }
-        }
-        // Rebuilding the grid/layout on iOS 26+ recreates icon views and drops
-        // themed images; reapply the linked theme after layout changes.
-        plan(.theme, snapshot.deviceThemeID.map { _ in NSNumber(value: true) },
-             relayout: steps.contains { $0.key == .columns || $0.key == .scale || $0.key == .radius })
 
         let nextGravity = settings[.gravity].flatMap(Double.init).map {
             LaraEffect.Gravity(magnitude: $0 / 16, angle: .pi / 2 + snapshot.number(.tilt) * .pi / 180)
@@ -301,11 +280,23 @@ final class LaraTweakHost: TweakHost {
                               undo: .milkyway(plugins.milkyway != nil)))
         }
 
+        let nextIconsEnabled = snapshot.iconsEnabled && !snapshot.icons.images.isEmpty
+        let previousIcons = currentIcons
+        let previousIconsEnabled = currentIconsEnabled
+        if newSession || previousIconsEnabled != nextIconsEnabled ||
+            (nextIconsEnabled && previousIcons != snapshot.icons) {
+            if nextIconsEnabled || previousIconsEnabled {
+                steps.append(Step(key: nil,
+                                  apply: .customIcons(snapshot.icons, enabled: nextIconsEnabled),
+                                  undo: .customIcons(previousIcons ?? snapshot.icons,
+                                                     enabled: previousIconsEnabled)))
+            }
+        }
+
         guard steps.isEmpty || target != nil else { throw Self.offline }
-        let selection = selectedTheme
         var expected = before
         let restore: @MainActor ([Step]) async throws -> Void = {
-            [self, status, gravity, plugins, needsRecovery, pendingCleanup, weak lastTarget, weak target, after] attempted in
+            [self, status, gravity, plugins, needsRecovery, pendingCleanup, weak lastTarget, weak target, after, previousIcons, previousIconsEnabled] attempted in
             // A setter may have partially succeeded even if it returned false.
             // Never send undo to a different SpringBoard or overwrite a manual edit.
             var errors: [String] = []
@@ -326,7 +317,6 @@ final class LaraTweakHost: TweakHost {
             }
             for step in undoSteps {
                 if let key = step.key, read(key) != before[key] { continue }
-                if case .theme(let id, _) = step.undo, id != selectedTheme { continue }
                 do {
                     guard let target, runner.target === target else { throw Self.offline }
                     try await runner.run(step.undo)
@@ -346,6 +336,8 @@ final class LaraTweakHost: TweakHost {
             }
             if self.pendingCleanup != cleanup { self.pendingCleanup = cleanup }
             self.status = status
+            if self.currentIcons != previousIcons { self.currentIcons = previousIcons }
+            if self.currentIconsEnabled != previousIconsEnabled { self.currentIconsEnabled = previousIconsEnabled }
             if self.gravity != gravity { saveGravity(gravity) }
             if self.plugins != plugins { savePlugins(plugins) }
             self.needsRecovery = needsRecovery || !errors.isEmpty
@@ -365,9 +357,6 @@ final class LaraTweakHost: TweakHost {
                     // radius reads the current scale), so publish all changed
                     // preferences before invoking the effect. Rollback restores
                     // `before` before running undo steps.
-                    if case .theme(let id, _) = step.apply {
-                        guard id == selectedTheme else { throw LoaderError("SnowBoard Lite selection changed.") }
-                    }
                     write(value, to: key)
                     expected[key] = value
                 }
@@ -377,9 +366,6 @@ final class LaraTweakHost: TweakHost {
             }
             for key in Preference.allCases where read(key) != expected[key] {
                 throw LoaderError("A Astral preference changed during apply.")
-            }
-            if steps.contains(where: { $0.key == .theme }), selection != selectedTheme {
-                throw LoaderError("SnowBoard Lite selection changed during apply.")
             }
         } catch {
             let failure = error
@@ -397,6 +383,10 @@ final class LaraTweakHost: TweakHost {
         status = nextStatus
         if gravity != nextGravity { saveGravity(nextGravity) }
         if plugins != nextPlugins { savePlugins(nextPlugins) }
+        if nextIconsEnabled {
+            if currentIcons != snapshot.icons { currentIcons = snapshot.icons }
+        }
+        if currentIconsEnabled != nextIconsEnabled { currentIconsEnabled = nextIconsEnabled }
         lastTarget = target
     }
 

@@ -74,7 +74,7 @@ public struct IconOptions: Codable, Equatable, Sendable {
 }
 
 /// Copy only the selected PNGs. Keep the original bytes for lossless theme export.
-public struct IconTheme: Sendable {
+public struct IconTheme: Sendable, Equatable {
     public let name: String
     public let images: [String: Data]
     public let skipped: Int

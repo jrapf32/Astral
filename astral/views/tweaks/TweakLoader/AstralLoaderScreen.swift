@@ -40,7 +40,7 @@ struct LaraLoaderScreen: View {
         Group {
             if let session {
                 TweakLoaderView(session: session) {
-                    LaraLoaderCapabilities(session: session, copyIcons: LaraTweakHost.copyIcons)
+                    LaraLoaderCapabilities(session: session)
                 }
             } else if let error {
                 VStack(spacing: 16) {

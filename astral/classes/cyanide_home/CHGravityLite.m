@@ -337,6 +337,46 @@ static bool gl_view_is_hidden(uint64_t view)
     return false;
 }
 
+static bool gl_class_name_contains(uint64_t obj, const char *needle)
+{
+    if (!r_is_objc_ptr(obj) || !needle || !needle[0]) return false;
+    char cls[192] = {0};
+    ch_read_class_name(obj, cls, sizeof(cls));
+    if (!cls[0] || strcmp(cls, "<none>") == 0) return false;
+    return strstr(cls, needle) != NULL;
+}
+
+static bool gl_view_is_decorative(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return false;
+    char cls[192] = {0};
+    ch_read_class_name(view, cls, sizeof(cls));
+    if (!cls[0] || strcmp(cls, "<none>") == 0) return false;
+    static const char *parts[] = {
+        "Background", "Shadow", "Dimming", "Separator", "Gravity",
+        "PageControl", "ScrollIndicator", "Wallpaper", "Dock", NULL
+    };
+    for (int i = 0; parts[i]; i++) {
+        if (strstr(cls, parts[i]) != NULL) return true;
+    }
+    return false;
+}
+
+static bool gl_view_is_widget(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return false;
+    if (gl_view_is_decorative(view)) return false;
+    if (gl_class_name_contains(view, "Widget")) return true;
+    uint64_t icon = gl_safe_msg(view, "icon", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(icon)) return false;
+    if (gl_class_name_contains(icon, "Widget")) return true;
+    if (r_responds_main(icon, "isWidgetIcon") &&
+        (r_msg2_main(icon, "isWidgetIcon", 0, 0, 0, 0) & 0xff) != 0) {
+        return true;
+    }
+    return false;
+}
+
 static bool gl_view_has_visible_window_rect(uint64_t view)
 {
     uint64_t window = gl_view_window(view);
@@ -632,7 +672,7 @@ static int gl_restore_live_items(uint64_t items, uint64_t parents, uint64_t fram
     uint64_t frameCount = gl_array_count(frames);
     if (count > parentCount) count = parentCount;
     if (count > frameCount) count = frameCount;
-    if (count > 64) count = 64;
+    if (count > 256) count = 256;
 
     int restored = 0;
     for (uint64_t i = 0; i < count; i++) {
@@ -1049,11 +1089,47 @@ static bool gl_large_item_rect(uint64_t view,
     double area = inOverlay.w * inOverlay.h;
     double overlayArea = overlayBounds.w * overlayBounds.h;
     if (inOverlay.w < 88.0 || inOverlay.h < 88.0) return false;
-    if (overlayArea > 0.0 && area > overlayArea * 0.65) return false;
-    if (inOverlay.w > overlayBounds.w * 0.92 && inOverlay.h > overlayBounds.h * 0.75) return false;
+    if (overlayArea > 0.0 && area > overlayArea * 0.82) return false;
+    if (inOverlay.w > overlayBounds.w * 0.95 && inOverlay.h > overlayBounds.h * 0.85) return false;
 
     if (outRect) *outRect = inOverlay;
     return true;
+}
+
+static bool gl_widget_item_rect(uint64_t view,
+                                uint64_t overlay,
+                                GL_CGRect overlayBounds,
+                                GL_CGRect *outRect)
+{
+    if (!r_is_objc_ptr(view) || gl_view_is_hidden(view)) return false;
+    GL_CGRect bounds;
+    GL_CGRect inOverlay;
+    if (!gl_get_rect(view, "bounds", &bounds) || !gl_rect_valid(bounds)) return false;
+    if (!gl_convert_rect_to_view(view, bounds, overlay, &inOverlay) ||
+        !gl_rect_valid(inOverlay)) {
+        return false;
+    }
+    if (!gl_rect_overlaps_bounds(inOverlay, overlayBounds)) return false;
+    if (inOverlay.w < 88.0 || inOverlay.h < 88.0) return false;
+    double area = inOverlay.w * inOverlay.h;
+    double overlayArea = overlayBounds.w * overlayBounds.h;
+    if (overlayArea > 0.0 && area > overlayArea * 0.97 &&
+        inOverlay.w > overlayBounds.w * 0.95 &&
+        inOverlay.h > overlayBounds.h * 0.90) {
+        return false;
+    }
+    if (outRect) *outRect = inOverlay;
+    return true;
+}
+
+static bool gl_view_has_ancestor_in(uint64_t view, const uint64_t *items, int count)
+{
+    uint64_t cur = gl_safe_msg(view, "superview", 0, 0, 0, 0);
+    for (int i = 0; i < 10 && r_is_objc_ptr(cur); i++) {
+        if (gl_ptr_seen(cur, items, count)) return true;
+        cur = gl_safe_msg(cur, "superview", 0, 0, 0, 0);
+    }
+    return false;
 }
 
 static int gl_collect_large_item_views(uint64_t listView,
@@ -1072,7 +1148,7 @@ static int gl_collect_large_item_views(uint64_t listView,
     uint64_t selObj = r_sel("objectAtIndex:");
     if (!selCnt || !selObj) return 0;
 
-    enum { QMAX = 192 };
+    enum { QMAX = 384 };
     uint64_t q[QMAX] = {0};
     uint8_t depth[QMAX] = {0};
     int head = 0, tail = 0;
@@ -1100,14 +1176,17 @@ static int gl_collect_large_item_views(uint64_t listView,
         bool isIconView = r_is_objc_ptr(iconViewCls) &&
                           (r_msg2_main(view, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
         if (isIconView) continue;
+        if (gl_view_is_decorative(view)) continue;
 
+        bool widgetView = gl_view_is_widget(view);
         GL_CGRect rect;
-        if (gl_large_item_rect(view, overlay, overlayBounds, &rect)) {
+        if ((widgetView && gl_widget_item_rect(view, overlay, overlayBounds, &rect)) ||
+            (!widgetView && gl_large_item_rect(view, overlay, overlayBounds, &rect))) {
             items[existing + added++] = view;
             continue;
         }
 
-        if (d >= 3) continue;
+        if (d >= 6) continue;
         // Never read -[UIView subviews] off SpringBoard's main thread: it races
         // layout and has caused PAC/unexpected-trap failures in RemoteCall.
         uint64_t childSubs = r_msg2_main_retained(view, "subviews");
@@ -1123,6 +1202,93 @@ static int gl_collect_large_item_views(uint64_t listView,
         if (r_is_objc_ptr(childSubs)) r_release(childSubs);
     }
 
+    return added;
+}
+
+static int gl_collect_sibling_widget_views(uint64_t listView,
+                                           uint64_t iconViewCls,
+                                           uint64_t overlay,
+                                           GL_CGRect overlayBounds,
+                                           uint64_t *items,
+                                           int existing,
+                                           int cap)
+{
+    if (!r_is_objc_ptr(listView) || !r_is_objc_ptr(overlay) ||
+        !items || existing >= cap) return 0;
+
+    uint64_t roots[6] = {0};
+    int rootCount = 0;
+    uint64_t cur = listView;
+    for (int i = 0; i < 6; i++) {
+        cur = gl_safe_msg(cur, "superview", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(cur)) break;
+        bool dup = false;
+        for (int j = 0; j < rootCount; j++) if (roots[j] == cur) dup = true;
+        if (!dup) roots[rootCount++] = cur;
+    }
+
+    int added = 0;
+    for (int r = 0; r < rootCount && existing + added < cap; r++) {
+        uint64_t root = roots[r];
+        if (!r_is_objc_ptr(root)) continue;
+        enum { QMAX = 384 };
+        uint64_t q[QMAX] = {0};
+        uint8_t depth[QMAX] = {0};
+        int head = 0, tail = 0;
+        uint64_t subs = r_msg2_main_retained(root, "subviews");
+        if (!r_is_objc_ptr(subs)) continue;
+        uint64_t n = gl_array_count(subs);
+        if (n > 96) n = 96;
+        for (uint64_t i = 0; i < n && tail < QMAX; i++) {
+            uint64_t child = gl_array_object(subs, i);
+            if (!r_is_objc_ptr(child) || child == listView) continue;
+            q[tail] = child;
+            depth[tail] = 0;
+            tail++;
+        }
+        gl_release(subs);
+
+        while (head < tail && existing + added < cap) {
+            uint64_t view = q[head];
+            uint8_t d = depth[head];
+            head++;
+            if (!r_is_objc_ptr(view) || view == listView ||
+                gl_item_seen(items, existing + added, view)) continue;
+            if (gl_view_is_hidden(view)) continue;
+
+            bool isIconView = r_is_objc_ptr(iconViewCls) &&
+                (r_msg2_main(view, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
+            bool isListView = gl_class_name_contains(view, "SBIconListView");
+            if (isIconView || isListView) continue;
+            if (gl_view_is_decorative(view)) continue;
+
+            int tag = (int)(r_msg2_main(view, "tag", 0, 0, 0, 0) & 0xffffffffULL);
+            if (tag == (int)kGravityLiteOverlayTag) continue;
+            bool widgetView = gl_view_is_widget(view);
+            GL_CGRect rect;
+            bool isCandidate = widgetView
+                ? gl_widget_item_rect(view, overlay, overlayBounds, &rect)
+                : gl_large_item_rect(view, overlay, overlayBounds, &rect);
+            if (isCandidate && !gl_view_has_ancestor_in(view, items, existing + added)) {
+                items[existing + added++] = view;
+                continue;
+            }
+
+            if (d >= 5) continue;
+            uint64_t childSubs = r_msg2_main_retained(view, "subviews");
+            uint64_t cn = r_is_objc_ptr(childSubs) ? gl_array_count(childSubs) : 0;
+            if (cn > 64) cn = 64;
+            for (uint64_t i = 0; i < cn && tail < QMAX; i++) {
+                uint64_t child = gl_array_object(childSubs, i);
+                if (!r_is_objc_ptr(child) || child == listView ||
+                    gl_item_seen(items, existing + added, child)) continue;
+                q[tail] = child;
+                depth[tail] = d + 1;
+                tail++;
+            }
+            if (r_is_objc_ptr(childSubs)) gl_release(childSubs);
+        }
+    }
     return added;
 }
 
@@ -1309,10 +1475,6 @@ static bool gl_build_group_snapshot(uint64_t groups,
     uint32_t oldCollectSettle = r_settle_us(0);
     int iconCount = ch_list_view_icon_views(listView, itemViews, ICON_CAP, true);
     r_settle_us(oldCollectSettle);
-    if (iconCount <= 0) {
-        ch_logf("[GRAVITY] snapshot: list API returned 0 icon views.\n");
-        return false;
-    }
 
     GL_CGRect overlayFrame = {0};
     uint64_t overlay = gl_overlay_for_list_view(listView, &overlayFrame);
@@ -1328,16 +1490,19 @@ static bool gl_build_group_snapshot(uint64_t groups,
     uint64_t liveItems = gl_new_remote("NSMutableArray");
     uint64_t liveParents = gl_new_remote("NSMutableArray");
     uint64_t liveFrames = gl_new_remote("NSMutableArray");
+    uint64_t hiddenIcons = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(snapshots) ||
         !r_is_objc_ptr(liveItems) ||
         !r_is_objc_ptr(liveParents) ||
-        !r_is_objc_ptr(liveFrames)) {
+        !r_is_objc_ptr(liveFrames) ||
+        !r_is_objc_ptr(hiddenIcons)) {
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(overlay);
         if (snapshots) gl_release(snapshots);
         if (liveItems) gl_release(liveItems);
         if (liveParents) gl_release(liveParents);
         if (liveFrames) gl_release(liveFrames);
+        if (hiddenIcons) gl_release(hiddenIcons);
         return false;
     }
 
@@ -1354,8 +1519,26 @@ static bool gl_build_group_snapshot(uint64_t groups,
                                                      itemViews,
                                                      iconCount,
                                                      ICON_CAP);
+        largeItemCount += gl_collect_sibling_widget_views(listView,
+                                                          iconViewCls,
+                                                          overlay,
+                                                          overlayBounds,
+                                                          itemViews,
+                                                          iconCount + largeItemCount,
+                                                          ICON_CAP);
     }
     int itemCount = iconCount + largeItemCount;
+    if (itemCount <= 0) {
+        ch_logf("[GRAVITY] snapshot: no icon or widget views on page.\n");
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
+        gl_release(hiddenIcons);
+        return false;
+    }
     for (int i = 0; i < itemCount; i++) {
         uint64_t icon = itemViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
@@ -1368,18 +1551,32 @@ static bool gl_build_group_snapshot(uint64_t groups,
         if (!gl_rect_overlaps_bounds(iconInOverlay, overlayBounds)) continue;
 
         bool widgetSizedItem = !isDock &&
-                               (iconInOverlay.w >= 88.0 || iconInOverlay.h >= 88.0);
+            (iconInOverlay.w >= 88.0 || iconInOverlay.h >= 88.0 || gl_view_is_widget(icon));
         if (!widgetSizedItem) {
             iconInOverlay = gl_rect_scale_about_center(iconInOverlay, kGravityLiteSnapshotScale);
         }
         uint64_t physicsItem = 0;
         if (widgetSizedItem) {
+            // Widget snapshots come back blank on iOS 26/27 because their
+            // content is hosted by a remote WidgetKit layer. Move the live
+            // widget view into the overlay instead so its content stays
+            // visible while the physics animator drives it.
             uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
             GL_CGRect originalFrame;
-            if (!r_is_objc_ptr(parent) || !gl_get_rect(icon, "frame", &originalFrame)) continue;
+            if (!r_is_objc_ptr(parent) || !gl_get_rect(icon, "frame", &originalFrame)) {
+                snapshotFails++;
+                continue;
+            }
             uint64_t frameValue = gl_value_with_rect(originalFrame);
-            if (!r_is_objc_ptr(frameValue)) continue;
-
+            if (!r_is_objc_ptr(frameValue)) {
+                snapshotFails++;
+                continue;
+            }
+            if (r_responds_main(icon, "setTranslatesAutoresizingMaskIntoConstraints:"))
+                gl_set_bool(icon, "setTranslatesAutoresizingMaskIntoConstraints:", true);
+            gl_reset_transform(icon);
+            gl_set_bool(icon, "setHidden:", false);
+            gl_set_double(icon, "setAlpha:", 1.0);
             gl_array_add(liveItems, icon);
             gl_array_add(liveParents, parent);
             gl_array_add(liveFrames, frameValue);
@@ -1397,6 +1594,9 @@ static bool gl_build_group_snapshot(uint64_t groups,
                 continue;
             }
             r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
+            gl_set_double(icon, "setAlpha:", 0.0);
+            gl_set_bool(icon, "setHidden:", true);
+            gl_array_add(hiddenIcons, icon);
             physicsItem = snapshot;
         }
 
@@ -1409,27 +1609,27 @@ static bool gl_build_group_snapshot(uint64_t groups,
         ch_logf("[GRAVITY] snapshot: no snapshots captured (icons=%d snapshotFails=%d).\n",
                iconCount, snapshotFails);
         gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_restore_hidden_icons(hiddenIcons);
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(overlay);
         gl_release(snapshots);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
+        gl_release(hiddenIcons);
         return false;
     }
-    gl_set_double(listView, "setAlpha:", 0.0);
-
     uint64_t animator = gl_animator_for_reference_view(overlay);
     if (!r_is_objc_ptr(animator)) {
         gl_restore_live_items(liveItems, liveParents, liveFrames);
-        gl_set_double(listView, "setAlpha:", 1.0);
-        gl_layout_list_view(listView);
+        gl_restore_hidden_icons(hiddenIcons);
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(overlay);
         gl_release(snapshots);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
+        gl_release(hiddenIcons);
         return false;
     }
 
@@ -1480,13 +1680,14 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_dict_set(group, "liveItems", liveItems);
         gl_dict_set(group, "liveParents", liveParents);
         gl_dict_set(group, "liveFrames", liveFrames);
+        gl_dict_set(group, "hiddenIcons", hiddenIcons);
         gl_dict_set(group, "listView", listView);
         gl_dict_set(group, "overlay", overlay);
         gl_array_add(groups, group);
         gl_release(group);
     } else {
         gl_restore_live_items(liveItems, liveParents, liveFrames);
-        gl_set_double(listView, "setAlpha:", 1.0);
+        gl_restore_hidden_icons(hiddenIcons);
         gl_layout_list_view(listView);
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(animator);
@@ -1495,6 +1696,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
+        gl_release(hiddenIcons);
         if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
@@ -1513,6 +1715,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     gl_release(liveItems);
     gl_release(liveParents);
     gl_release(liveFrames);
+    gl_release(hiddenIcons);
     if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }
@@ -1600,10 +1803,6 @@ static bool gl_build_group_in_place(uint64_t groups,
     enum { ICON_CAP = 256 };
     uint64_t iconViews[ICON_CAP] = {0};
     int iconCount = ch_list_view_icon_views(listView, iconViews, ICON_CAP, true);
-    if (iconCount <= 0) {
-        ch_logf("[GRAVITY] live: no SBIconViews on this page\n");
-        return false;
-    }
     GL_CGRect pageBounds = {0};
     if (!gl_get_rect(listView, "bounds", &pageBounds) || !gl_rect_valid(pageBounds)) {
         ch_logf("[GRAVITY] live: invalid page bounds\n");
@@ -1630,23 +1829,49 @@ static bool gl_build_group_in_place(uint64_t groups,
     int added = 0;
     uint64_t tapSel = r_sel("performTap");
     if (!tapSel) tapSel = r_sel("_handleTap");
-    for (int i = 0; i < iconCount; i++) {
+    int largeItemCount = gl_collect_large_item_views(listView,
+                                                     iconViewCls,
+                                                     listView,
+                                                     pageBounds,
+                                                     iconViews,
+                                                     iconCount,
+                                                     ICON_CAP);
+    int itemCount = iconCount + largeItemCount;
+    if (itemCount <= 0) {
+        ch_logf("[GRAVITY] live: no SBIconViews or widgets on this page\n");
+        gl_release(snapshots);
+        gl_release(hiddenIcons);
+        return false;
+    }
+    for (int i = 0; i < itemCount; i++) {
         uint64_t icon = iconViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
+        bool isIcon = r_is_objc_ptr(iconViewCls) &&
+            (r_msg2_main(icon, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
-        if (!r_is_objc_ptr(parent) || parent != listView) continue;
         GL_CGRect frame;
         GL_CGRect iconBounds;
-        if (!gl_get_rect(icon, "frame", &frame) ||
-            !gl_get_rect(icon, "bounds", &iconBounds) ||
-            !gl_rect_valid(frame) || !gl_rect_valid(iconBounds) ||
-            !gl_rect_overlaps_bounds(frame, pageBounds)) {
-            continue;
+        if (isIcon) {
+            if (!r_is_objc_ptr(parent) || parent != listView ||
+                !gl_get_rect(icon, "frame", &frame) ||
+                !gl_get_rect(icon, "bounds", &iconBounds) ||
+                !gl_rect_valid(frame) || !gl_rect_valid(iconBounds) ||
+                !gl_rect_overlaps_bounds(frame, pageBounds)) {
+                continue;
+            }
+        } else {
+            if (!gl_get_rect(icon, "bounds", &iconBounds) ||
+                !gl_rect_valid(iconBounds) ||
+                !gl_convert_rect_to_view(icon, iconBounds, listView, &frame) ||
+                !gl_rect_valid(frame) ||
+                !gl_rect_overlaps_bounds(frame, pageBounds)) {
+                continue;
+            }
         }
         uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, frame, true, false);
         if (!r_is_objc_ptr(snapshot)) continue;
         gl_set_bool(snapshot, "setUserInteractionEnabled:", true);
-        if (tapSel && r_responds_main(icon, "performTap")) {
+        if (isIcon && tapSel && r_responds_main(icon, "performTap")) {
             uint64_t grCls = r_class("UITapGestureRecognizer");
             uint64_t gr = grCls ? r_msg2_main(grCls, "alloc", 0, 0, 0, 0) : 0;
             if (gr) {

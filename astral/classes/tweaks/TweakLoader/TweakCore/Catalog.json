@@ -26,7 +26,7 @@
   },
   {
     "version": 1, "id": "lara.milkyway", "name": "MilkyWay Reborn", "author": "34306 / akusio",
-    "summary": "Floating, resizable app windows on SpringBoard",
+    "summary": "Floating and split-view app windows on SpringBoard",
     "params": ["@param:switch|milkyway|Enable floating windows|true"]
   }
 ]

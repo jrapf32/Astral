@@ -117,6 +117,28 @@ bool cy_sbl_import_archive(const char *path, const char *name,
 }
 
 __attribute__((visibility("default")))
+bool cy_icon_theme_apply(void *proc, NSDictionary *images)
+{
+    if (![images isKindOfClass:NSDictionary.class] || images.count == 0) return false;
+    bool owned = false;
+    if (!cy_begin_sb(proc, &owned)) return false;
+    bool ok = themer_apply_data_in_session(images);
+    cy_end_sb(owned);
+    return ok;
+}
+
+__attribute__((visibility("default")))
+bool cy_icon_theme_stop(void *proc)
+{
+    bool owned = false;
+    if (!cy_begin_sb(proc, &owned)) return false;
+    bool ok = themer_stop_in_session();
+    if (ok) themer_forget_remote_state();
+    cy_end_sb(owned);
+    return ok;
+}
+
+__attribute__((visibility("default")))
 bool cy_sbl_has_selected(void)
 {
     return settings_snowboardlite_has_selected_theme();

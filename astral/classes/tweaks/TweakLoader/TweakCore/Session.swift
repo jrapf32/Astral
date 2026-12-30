@@ -24,8 +24,8 @@ public struct HostSnapshot: Sendable {
     public let settings: [Setting: String]
     public let options: IconOptions
     public let icons: IconTheme
-    /// Explicitly linked host theme. Importing preview images never selects it.
-    public let deviceThemeID: String?
+    /// Apply the selected icon theme through the Tweak SDK.
+    public let iconsEnabled: Bool
 
     public func number(_ key: Setting, default fallback: Double = 0) -> Double {
         settings[key].flatMap(Double.init) ?? fallback
@@ -57,18 +57,18 @@ public struct LoaderConfiguration: Equatable, Sendable {
     public var base: IconOptions
     public private(set) var icons: IconTheme
     fileprivate var themeID: UUID?
-    public var deviceThemeID: String?
+    public var iconsEnabled: Bool
     public var customTheme: Bool { themeID != nil }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.library == rhs.library && lhs.base == rhs.base &&
-            lhs.themeID == rhs.themeID && lhs.deviceThemeID == rhs.deviceThemeID
+            lhs.themeID == rhs.themeID && lhs.iconsEnabled == rhs.iconsEnabled
     }
 
     public var snapshot: HostSnapshot {
         let output = library.output
         return HostSnapshot(activeIDs: library.entries.filter(\.enabled).map(\.id),
-                            settings: output, options: base.applying(output), icons: icons, deviceThemeID: deviceThemeID)
+                            settings: output, options: base.applying(output), icons: icons, iconsEnabled: iconsEnabled)
     }
 
     public mutating func install(_ item: ImportItem) throws {
@@ -95,7 +95,7 @@ public struct LoaderConfiguration: Equatable, Sendable {
         let library: Data
         let options: Data
         let themeID: UUID?
-        let deviceThemeID: String?
+        let iconsEnabled: Bool?
     }
 
     @Published public private(set) var configuration: LoaderConfiguration
@@ -128,7 +128,7 @@ public struct LoaderConfiguration: Equatable, Sendable {
         let loaded = try LoaderConfiguration(
             library: Library(bundled: Recipe.bundled(), saved: decoded?.library),
             base: decoded.map { try IconOptions(plist: $0.options) } ?? IconOptions(),
-            icons: icons, themeID: decoded?.themeID, deviceThemeID: decoded?.deviceThemeID)
+            icons: icons, themeID: decoded?.themeID, iconsEnabled: decoded?.iconsEnabled ?? false)
         configuration = loaded
         saved = loaded
     }
@@ -191,7 +191,7 @@ public struct LoaderConfiguration: Equatable, Sendable {
     private func commit(_ next: LoaderConfiguration) async throws {
         try begin()
         defer { applying = false }
-        let manifest = try Manifest(library: next.library.saved(), options: next.base.plist(), themeID: next.themeID, deviceThemeID: next.deviceThemeID)
+        let manifest = try Manifest(library: next.library.saved(), options: next.base.plist(), themeID: next.themeID, iconsEnabled: next.iconsEnabled)
         let data = try PropertyListEncoder().encode(manifest)
         let fm = FileManager.default
         let changed = next.themeID != saved.themeID

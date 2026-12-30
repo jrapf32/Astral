@@ -95,19 +95,14 @@ struct LaraSpringBoard: LaraEffectRunner {
                 _ = cylinder_refresh_in_session()
                 return true
             }
-        case .theme(let id, let enabled):
-            name = "SnowBoard Lite"
-            cySyncVarRW(mgr)
-            guard mgr.sbProc != nil,
-                  d.string(forKey: "SnowBoardLiteSelectedThemeID") == id,
-                  !enabled || cy_sbl_has_selected() else {
-                throw LoaderError("SnowBoard Lite selection unavailable. Check the selected theme.")
+        case .customIcons(let theme, let enabled):
+            name = "Custom Icons"
+            if enabled && theme.images.isEmpty {
+                throw LoaderError("Choose an icon theme with at least one PNG.")
             }
             work = { proc in
-                guard d.string(forKey: "SnowBoardLiteSelectedThemeID") == id,
-                      d.bool(forKey: "SnowBoardLiteEnabled") == enabled else { return false }
-                let raw = Unmanaged.passUnretained(proc).toOpaque()
-                return enabled ? cy_sbl_apply(raw) : cy_sbl_stop(raw)
+                if enabled { return LaraIconThemeBridge.apply(theme.images, on: proc) }
+                return LaraIconThemeBridge.restore(on: proc)
             }
         }
         // Synchronous RemoteCall already waits for SpringBoard to run each
