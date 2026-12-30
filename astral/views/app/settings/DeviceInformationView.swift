@@ -315,28 +315,44 @@ struct AstralDeviceSummary: View {
 // Read aggregate CPU counters only. The host send right is released after each sample.
 private enum AstralCounters {
     struct Snapshot: Sendable {
-        let ticks: [UInt32]?
+        let ticks: [UInt64]?
     }
 
     nonisolated static func read() -> Snapshot {
+        // Terminus temporarily redirects the host_statistics HOST_CPU_LOAD_INFO
+        // cache while using the ANE bulk carrier. Read per-processor counters
+        // through host_processor_info instead so this UI sampler cannot race
+        // with that redirection and make the kernel copy from a transient
+        // pointer.
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
-        let word = MemoryLayout<integer_t>.stride
-        var cpu = host_cpu_load_info_data_t()
-        let cpuSize = MemoryLayout<host_cpu_load_info_data_t>.stride / word
-        var cpuCount = mach_msg_type_number_t(cpuSize)
-        let cpuResult = withUnsafeMutablePointer(to: &cpu) { p in
-            p.withMemoryRebound(to: integer_t.self, capacity: cpuSize) {
-                host_statistics(host, HOST_CPU_LOAD_INFO, $0, &cpuCount)
+        var processorCount: natural_t = 0
+        var info: processor_info_array_t?
+        var infoCount: mach_msg_type_number_t = 0
+        let result = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO,
+                                         &processorCount, &info, &infoCount)
+        guard result == KERN_SUCCESS, let info else {
+            return Snapshot(ticks: nil)
+        }
+        defer {
+            let size = vm_size_t(Int(infoCount) * MemoryLayout<integer_t>.stride)
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+        }
+        let stride = Int(CPU_STATE_MAX)
+        guard processorCount > 0, Int(infoCount) >= Int(processorCount) * stride else {
+            return Snapshot(ticks: nil)
+        }
+        var totals: [UInt64] = [0, 0, 0, 0]
+        for cpu in 0..<Int(processorCount) {
+            let base = cpu * stride
+            for state in 0..<Int(CPU_STATE_MAX) {
+                totals[state] &+= UInt64(UInt32(bitPattern: info[base + state]))
             }
         }
-        let t = cpu.cpu_ticks
-        let ticks: [UInt32]? = cpuResult == KERN_SUCCESS && Int(cpuCount) >= cpuSize
-            ? [t.0, t.1, t.2, t.3] : nil
-        return Snapshot(ticks: ticks)
+        return Snapshot(ticks: totals)
     }
 
-    static func utilization(_ previous: [UInt32]?, _ next: [UInt32]?) -> Double? {
+    static func utilization(_ previous: [UInt64]?, _ next: [UInt64]?) -> Double? {
         guard let previous, let next, previous.count == 4, next.count == 4 else { return nil }
         let deltas = zip(previous, next).map { Double($0.1 &- $0.0) }
         let total = deltas.reduce(0, +)
@@ -422,7 +438,7 @@ struct AstralPerformanceView: View {
         .task(id: phase) {
             guard phase == .active else { return }
             cpu.removeAll()
-            var previous: [UInt32]?
+            var previous: [UInt64]?
             while !Task.isCancelled {
                 let sample = await Task.detached(priority: .utility) { AstralCounters.read() }.value
                 guard !Task.isCancelled else { return }
