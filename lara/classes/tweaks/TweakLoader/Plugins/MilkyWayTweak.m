@@ -29,6 +29,11 @@
 #define MW_MAX_PENDING       4
 #define MW_MAX_SUBVIEWS      32
 #define MW_TITLE_BAR_WIDTH   100.0
+#define MW_RESIZE_HANDLES    8
+#define MW_RESIZE_LEFT       1
+#define MW_RESIZE_RIGHT      2
+#define MW_RESIZE_TOP        4
+#define MW_RESIZE_BOTTOM     8
 
 typedef struct {
     double x, y, w, h;
@@ -124,6 +129,11 @@ typedef struct {
     uint64_t layers[MW_MAX_LAYERS];
     int layerCount;
     int lastContentStateLogged;
+
+    uint64_t resizeViews[MW_RESIZE_HANDLES];
+    uint64_t resizeGestures[MW_RESIZE_HANDLES];
+    int resizeDirs[MW_RESIZE_HANDLES];
+    int resizeActiveIndex;
 } MWWindow;
 
 typedef struct {
@@ -233,6 +243,13 @@ static void mw_set_bool(uint64_t obj, const char *sel, bool value)
 }
 
 static void mw_set_double(uint64_t obj, const char *sel, double value)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main_raw(obj, sel, &value, sizeof(value), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_float(uint64_t obj, const char *sel, float value)
 {
     if (!r_is_objc_ptr(obj) || !sel) return;
     if (!r_responds_main(obj, sel)) return;
@@ -989,6 +1006,41 @@ static uint64_t mw_new_view_frame(const char *className, MWCGRect frame)
                            &frame, sizeof(frame), NULL, 0, NULL, 0, NULL, 0);
 }
 
+static void mw_style_traffic_light(uint64_t view, double radius)
+{
+    if (!r_is_objc_ptr(view)) return;
+    uint64_t layer = mw_msg_object(view, "layer");
+    if (!layer) return;
+    mw_set_double(layer, "setCornerRadius:", radius);
+    mw_set_bool(layer, "setMasksToBounds:", false);
+    mw_set_double(layer, "setBorderWidth:", 1.0);
+    uint64_t white = mw_new_color((MWColor){1.0, 1.0, 1.0, 0.4});
+    if (white) {
+        uint64_t cg = mw_msg_object(white, "CGColor");
+        if (cg) {
+            uint64_t val = cg;
+            r_msg2_main_raw(layer, "setBorderColor:",
+                            &val, sizeof(val), NULL, 0, NULL, 0, NULL, 0);
+        }
+        mw_release(white);
+    }
+    uint64_t black = mw_new_color((MWColor){0, 0, 0, 0.35});
+    if (black) {
+        uint64_t cg = mw_msg_object(black, "CGColor");
+        if (cg) {
+            uint64_t val = cg;
+            r_msg2_main_raw(layer, "setShadowColor:",
+                            &val, sizeof(val), NULL, 0, NULL, 0, NULL, 0);
+        }
+        mw_release(black);
+    }
+    mw_set_float(layer, "setShadowOpacity:", 0.35f);
+    mw_set_double(layer, "setShadowRadius:", 2.0);
+    MWCGPoint offset = {0.0, 1.0};
+    r_msg2_main_raw(layer, "setShadowOffset:",
+                    &offset, sizeof(offset), NULL, 0, NULL, 0, NULL, 0);
+}
+
 static uint64_t mw_new_window(MWCGRect frame)
 {
     uint64_t cls = r_class("UIWindow");
@@ -1007,26 +1059,26 @@ static uint64_t mw_new_window(MWCGRect frame)
 static void mw_theme_defaults(MWTheme *t)
 {
     memset(t, 0, sizeof(*t));
-    t->closeColor = (MWColor){1.0, 0.38, 0.38, 1.0};
-    t->minColor = (MWColor){1.0, 0.91, 0.38, 1.0};
-    t->maxColor = (MWColor){0.38, 1.0, 0.38, 1.0};
-    t->titleBarColor = (MWColor){0.91, 0.91, 0.91, 1.0};
+    t->closeColor = (MWColor){1.0, 0.37, 0.34, 1.0};
+    t->minColor = (MWColor){1.0, 0.76, 0.22, 1.0};
+    t->maxColor = (MWColor){0.22, 0.82, 0.34, 1.0};
+    t->titleBarColor = (MWColor){0.95, 0.95, 0.96, 1.0};
     t->titleLabelColor = (MWColor){0.33, 0.33, 0.33, 1.0};
     t->stretchColor = (MWColor){0.5, 0.5, 0.5, 0.25};
-    t->closeFrame = (MWCGRect){4, 4, 16, 16};
-    t->minFrame = (MWCGRect){28, 4, 16, 16};
-    t->maxFrame = (MWCGRect){52, 4, 16, 16};
+    t->closeFrame = (MWCGRect){10, 6, 18, 18};
+    t->minFrame = (MWCGRect){34, 6, 18, 18};
+    t->maxFrame = (MWCGRect){58, 6, 18, 18};
     t->stretchFrame = (MWCGRect){76, 0, 24, 24};
     t->titleLabelFrame = (MWCGRect){44, 0, 44, 24};
-    t->closeRadius = 8;
-    t->minRadius = 8;
-    t->maxRadius = 8;
+    t->closeRadius = 9;
+    t->minRadius = 9;
+    t->maxRadius = 9;
     t->stretchRadius = 5;
     t->closeRight = false;
     t->minRight = false;
     t->maxRight = false;
     t->stretchRight = true;
-    t->titleBarHeight = 24;
+    t->titleBarHeight = 30;
     t->titleLabelFontSize = 12;
 }
 
@@ -1336,6 +1388,33 @@ static void mw_layout_window_geometry(MWWindow *win)
     if (mainH < 0) mainH = 0;
     mw_set_rect(win->mainView, "setFrame:", (MWCGRect){0, titleH, mainW, mainH});
 
+    // Invisible corner and edge handles resize the window by dragging.
+    double minSide = fmin(mainW, mainH);
+    if (mainW > 24 && mainH > 24) {
+        double c = fmin(18.0, fmax(8.0, minSide / 4.0));
+        double e = fmin(8.0, fmax(4.0, minSide / 8.0));
+        double edgeH = fmax(0, mainH - 2.0 * c);
+        double edgeW = fmax(0, mainW - 2.0 * c);
+        MWCGRect handles[MW_RESIZE_HANDLES] = {
+            {0, 0, c, c},
+            {mainW - c, 0, c, c},
+            {0, mainH - c, c, c},
+            {mainW - c, mainH - c, c, c},
+            {0, c, e, edgeH},
+            {mainW - e, c, e, edgeH},
+            {c, 0, edgeW, e},
+            {c, mainH - e, edgeW, e}
+        };
+        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+            if (win->resizeViews[i]) mw_set_rect(win->resizeViews[i], "setFrame:", handles[i]);
+        }
+    } else {
+        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+            if (win->resizeViews[i])
+                mw_set_rect(win->resizeViews[i], "setFrame:", (MWCGRect){0, 0, 0, 0});
+        }
+    }
+
     // Title bar subviews follow MilkyWay's autoresizing anchors.
     double barW = win->w;
     double delta = barW - MW_TITLE_BAR_WIDTH;
@@ -1353,19 +1432,6 @@ static void mw_layout_window_geometry(MWWindow *win)
         double x = win->theme_maxRight ? win->theme_maxFrame.x + delta : win->theme_maxFrame.x;
         mw_set_rect(win->maxView, "setFrame:",
                     (MWCGRect){x, win->theme_maxFrame.y, win->theme_maxFrame.w, win->theme_maxFrame.h});
-    }
-    if (win->handle) {
-        double x = win->theme_stretchRight ? win->theme_stretchFrame.x + delta : win->theme_stretchFrame.x;
-        mw_set_rect(win->handle, "setFrame:",
-                    (MWCGRect){x, win->theme_stretchFrame.y, win->theme_stretchFrame.w, win->theme_stretchFrame.h});
-    }
-    if (win->label) {
-        double lx = win->theme_titleLabelFrame.x;
-        double ly = win->theme_titleLabelFrame.y;
-        double lw = fmax(20, barW - lx - 28);
-        double lh = fmax(12, win->theme_titleLabelFrame.h);
-        if (!win->open) { lw = fmax(20, barW - 8); lx = 4; lh = titleH; ly = 0; }
-        mw_set_rect(win->label, "setFrame:", (MWCGRect){lx, ly, lw, lh});
     }
 
     if (!showMain || mainH < 1 || !win->container) return;
@@ -1889,11 +1955,14 @@ static void mw_release_window(MWWindow *win, bool sleepScene)
         }
     }
     if (win->panTitle) mw_remove_gesture(win->titleBar, win->panTitle);
-    if (win->panResize) mw_remove_gesture(win->handle, win->panResize);
     if (win->btnClose) mw_remove_gesture(win->closeView, win->btnClose);
     if (win->btnMin) mw_remove_gesture(win->minView, win->btnMin);
     if (win->btnMax) mw_remove_gesture(win->maxView, win->btnMax);
-    if (win->btnHandle) mw_remove_gesture(win->handle, win->btnHandle);
+    for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+        if (win->resizeGestures[i]) mw_remove_gesture(win->resizeViews[i], win->resizeGestures[i]);
+        mw_release(win->resizeGestures[i]);
+        mw_release(win->resizeViews[i]);
+    }
 
     uint64_t releasables[] = {
         win->panTitle, win->panResize, win->btnClose, win->btnMin, win->btnMax, win->btnHandle,
@@ -2108,61 +2177,24 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
         mw_set_int(win->titleBar, "setAutoresizingMask:", 18);
     }
 
-    // Title bar controls (order matches MilkyWayReborn).
-    win->handle = mw_new_view_frame("UIView", theme.stretchFrame);
-    if (win->handle) {
-        mw_set_object(win->handle, "setBackgroundColor:", win->colStretch);
-        uint64_t l = mw_msg_object(win->handle, "layer");
-        if (l) {
-            mw_set_double(l, "setCornerRadius:", theme.stretchRadius);
-            mw_set_double(l, "setBorderWidth:", 0.0);
-            uint64_t cg = mw_msg_object(win->colStretch, "CGColor");
-            if (cg) {
-                uint64_t colorVal = cg;
-                r_msg2_main_raw(l, "setBorderColor:",
-                                &colorVal, sizeof(colorVal), NULL, 0, NULL, 0, NULL, 0);
-            }
-        }
-        r_msg2_main(win->titleBar, "addSubview:", win->handle, 0, 0, 0);
-    }
+    // macOS-style traffic light controls; no title text.
     win->closeView = mw_new_view_frame("UIView", theme.closeFrame);
     if (win->closeView) {
         mw_set_object(win->closeView, "setBackgroundColor:", win->colClose);
-        uint64_t l = mw_msg_object(win->closeView, "layer");
-        if (l) mw_set_double(l, "setCornerRadius:", theme.closeRadius);
+        mw_style_traffic_light(win->closeView, fmin(theme.closeFrame.w, theme.closeFrame.h) / 2.0);
         r_msg2_main(win->titleBar, "addSubview:", win->closeView, 0, 0, 0);
     }
     win->maxView = mw_new_view_frame("UIView", theme.maxFrame);
     if (win->maxView) {
         mw_set_object(win->maxView, "setBackgroundColor:", win->colMax);
-        uint64_t l = mw_msg_object(win->maxView, "layer");
-        if (l) mw_set_double(l, "setCornerRadius:", theme.maxRadius);
+        mw_style_traffic_light(win->maxView, fmin(theme.maxFrame.w, theme.maxFrame.h) / 2.0);
         r_msg2_main(win->titleBar, "addSubview:", win->maxView, 0, 0, 0);
     }
     win->minView = mw_new_view_frame("UIView", theme.minFrame);
     if (win->minView) {
         mw_set_object(win->minView, "setBackgroundColor:", win->colMin);
-        uint64_t l = mw_msg_object(win->minView, "layer");
-        if (l) mw_set_double(l, "setCornerRadius:", theme.minRadius);
+        mw_style_traffic_light(win->minView, fmin(theme.minFrame.w, theme.minFrame.h) / 2.0);
         r_msg2_main(win->titleBar, "addSubview:", win->minView, 0, 0, 0);
-    }
-    win->label = mw_new_view_frame("UILabel", theme.titleLabelFrame);
-    if (win->label) {
-        uint64_t nsTitle = mw_temp_nsstring(win->title);
-        if (nsTitle) {
-            mw_set_object(win->label, "setText:", nsTitle);
-            r_release(nsTitle);
-        }
-        mw_set_object(win->label, "setTextColor:", win->colTitleLabel);
-        mw_set_object(win->label, "setBackgroundColor:", win->colClear);
-        uint64_t fontCls = r_class("UIFont");
-        if (fontCls) {
-            double fs = theme.titleLabelFontSize;
-            uint64_t font = r_msg2_main_raw(fontCls, "boldSystemFontOfSize:",
-                &fs, sizeof(fs), NULL, 0, NULL, 0, NULL, 0);
-            if (font) mw_set_object(win->label, "setFont:", font);
-        }
-        r_msg2_main(win->titleBar, "addSubview:", win->label, 0, 0, 0);
     }
     if (win->titleBar) r_msg2_main(win->window, "addSubview:", win->titleBar, 0, 0, 0);
 
@@ -2181,15 +2213,41 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
     mw_set_int(win->container, "setAutoresizingMask:", 0);
     if (win->mainView) r_msg2_main(win->mainView, "addSubview:", win->container, 0, 0, 0);
 
+    static const int kResizeDirs[MW_RESIZE_HANDLES] = {
+        MW_RESIZE_LEFT | MW_RESIZE_TOP,
+        MW_RESIZE_RIGHT | MW_RESIZE_TOP,
+        MW_RESIZE_LEFT | MW_RESIZE_BOTTOM,
+        MW_RESIZE_RIGHT | MW_RESIZE_BOTTOM,
+        MW_RESIZE_LEFT,
+        MW_RESIZE_RIGHT,
+        MW_RESIZE_TOP,
+        MW_RESIZE_BOTTOM
+    };
+    if (win->mainView) {
+        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+            uint64_t handle = mw_new_view_frame("UIView", (MWCGRect){0, 0, 0, 0});
+            if (!handle) continue;
+            mw_set_object(handle, "setBackgroundColor:", win->colClear);
+            mw_set_int(handle, "setAutoresizingMask:", 0);
+            r_msg2_main(win->mainView, "addSubview:", handle, 0, 0, 0);
+            win->resizeViews[i] = handle;
+            win->resizeDirs[i] = kResizeDirs[i];
+        }
+    }
+
     // Gestures: each recognizer has a harmless existing target/action so its
     // state is tracked even though the action itself does nothing.
     uint64_t action = r_sel("setNeedsLayout");
     if (win->titleBar && action) {
         win->panTitle = mw_make_gesture("UIPanGestureRecognizer", win->titleBar, action, win->titleBar, -1);
     }
-    if (win->handle && action) {
-        win->panResize = mw_make_gesture("UIPanGestureRecognizer", win->handle, action, win->handle, -1);
-        win->btnHandle = mw_make_gesture("UILongPressGestureRecognizer", win->handle, action, win->handle, 0.5);
+    if (action) {
+        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+            if (!win->resizeViews[i]) continue;
+            win->resizeGestures[i] = mw_make_gesture("UIPanGestureRecognizer",
+                                                     win->resizeViews[i], action,
+                                                     win->resizeViews[i], -1);
+        }
     }
     if (win->closeView && action)
         win->btnClose = mw_make_gesture("UILongPressGestureRecognizer", win->closeView, action, win->closeView, 0.0);
@@ -2298,14 +2356,34 @@ static void mw_process_pending(double now)
     }
 }
 
+static uint64_t mw_control_view(MWWindow *win, int which)
+{
+    if (!win) return 0;
+    if (which == 0) return win->closeView;
+    if (which == 1) return win->minView;
+    if (which == 2) return win->maxView;
+    return 0;
+}
+
+static void mw_scale_control(uint64_t view, bool pressed)
+{
+    if (!r_is_objc_ptr(view)) return;
+    MWAffine t = pressed
+        ? (MWAffine){1.32, 0, 0, 1.32, 0, 0}
+        : (MWAffine){1, 0, 0, 1, 0, 0};
+    mw_set_affine(view, "setTransform:", t);
+}
+
 static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
 {
     if (!win || !win->used || !r_is_objc_ptr(gesture)) return;
     int64_t state = (int64_t)r_msg2_main(gesture, "state", 0, 0, 0, 0);
-    if (which < 4) {
+    if (which < 3) {
+        uint64_t control = mw_control_view(win, which);
         if (state == 1 || state == 2) {
             if (!win->btnActive[which]) {
                 win->btnActive[which] = true;
+                mw_scale_control(control, true);
                 if (which == 0) { // close
                     char bundle[192];
                     snprintf(bundle, sizeof(bundle), "%s", win->bundleID);
@@ -2313,58 +2391,50 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
                     mw_remove_pending_for_bundle(bundle);
                     mw_log("closed %s", bundle);
                 } else if (which == 1) { // minimize
+                    mw_scale_control(control, false);
                     if (win->open) {
                         win->savedX = win->x; win->savedY = win->y;
                         win->savedW = win->w; win->savedH = win->h;
                         win->open = false;
                         win->w = 100;
                         win->h = win->titleH;
-                        mw_set_object(win->minView, "setBackgroundColor:", win->colTitleBar);
                         mw_layout_window_geometry(win);
                     } else {
                         win->open = true;
                         win->x = win->savedX; win->y = win->savedY;
                         win->w = win->savedW; win->h = win->savedH;
-                        mw_set_object(win->minView, "setBackgroundColor:", win->colMin);
                         mw_layout_window_geometry(win);
                         mw_update_layers(win, false);
                     }
+                    if (win->used && win->btnActive[which])
+                        mw_scale_control(control, true);
                     mw_bring_to_front(win);
                 } else if (which == 2) { // maximize
+                    mw_scale_control(control, false);
                     MWCGRect screen = mw_screen_rect();
                     win->x = screen.x; win->y = screen.y;
                     win->w = screen.w; win->h = screen.h;
                     win->open = true;
                     mw_layout_window_geometry(win);
                     mw_update_layers(win, false);
-                    mw_bring_to_front(win);
-                } else if (which == 3) { // resize handle long press: toggle aspect + full screen
-                    win->aspectLock = !win->aspectLock;
-                    if (!win->aspectLock) {
-                        mw_set_object(win->handle, "setBackgroundColor:", win->colClear);
-                        uint64_t l = mw_msg_object(win->handle, "layer");
-                        if (l) mw_set_double(l, "setBorderWidth:", 2.0);
-                    } else {
-                        mw_set_object(win->handle, "setBackgroundColor:", win->colStretch);
-                        uint64_t l = mw_msg_object(win->handle, "layer");
-                        if (l) mw_set_double(l, "setBorderWidth:", 0.0);
-                    }
-                    MWCGRect screen = mw_screen_rect();
-                    win->x = screen.x; win->y = screen.y;
-                    win->w = screen.w; win->h = screen.h;
-                    win->open = true;
-                    mw_layout_window_geometry(win);
-                    mw_update_layers(win, false);
+                    if (win->used && win->btnActive[which])
+                        mw_scale_control(control, true);
                     mw_bring_to_front(win);
                 }
+            } else if (win->used) {
+                // Keep the pressed scale while a layout action changed frames.
+                mw_scale_control(control, true);
             }
         } else if (state == 0 || state >= 3) {
-            win->btnActive[which] = false;
+            if (win->btnActive[which]) {
+                win->btnActive[which] = false;
+                mw_scale_control(control, false);
+            }
         }
         return;
     }
 
-    // Pan gestures (4 = title drag, 5 = resize).
+    // Title bar drag.
     bool began = (state == 1);
     bool changed = (state == 2);
     bool ended = (state == 3 || state == 4 || state == 5);
@@ -2384,47 +2454,57 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
         } else if (ended) {
             win->dragActive = false;
         }
-    } else if (which == 5) {
-        if (began) {
-            win->resizeActive = true;
-            win->resizeStartX = win->x;
-            win->resizeStartY = win->y;
-            win->resizeStartW = win->w;
-            win->resizeStartH = win->h;
-            win->lastResizeTX = 0;
-            win->lastResizeTY = 0;
-            win->lastHandleDown = mw_now();
-            win->handleDragged = false;
-            mw_bring_to_front(win);
-        } else if (changed && win->resizeActive) {
-            MWCGPoint t = {0, 0};
-            if (mw_get_point(gesture, "translationInView:", win->referenceView, &t)) {
-                if (fabs(t.x) > 2.0 || fabs(t.y) > 2.0) win->handleDragged = true;
-                if (fabs(t.x - win->lastResizeTX) < 0.01 &&
-                    fabs(t.y - win->lastResizeTY) < 0.01) return;
-                win->lastResizeTX = t.x;
-                win->lastResizeTY = t.y;
-                double newW = win->resizeStartW + t.x;
-                if (newW < 160) newW = 160;
-                double newH;
-                if (win->aspectLock) {
-                    double contentW = fmax(1, win->resizeStartW);
-                    double contentH = fmax(1, win->resizeStartH - win->titleH);
-                    double ratio = contentH / contentW;
-                    newH = (newW * ratio) + win->titleH;
-                } else {
-                    newH = win->resizeStartH + t.y;
-                }
-                if (newH < win->titleH + 80) newH = win->titleH + 80;
-                win->x = win->resizeStartX;
-                win->y = win->resizeStartY;
-                win->w = newW;
-                win->h = newH;
-                mw_layout_window_geometry(win);
-            }
-        } else if (ended) {
-            win->resizeActive = false;
+    }
+}
+
+static void mw_handle_resize_gesture(MWWindow *win, int index)
+{
+    if (!win || !win->used || index < 0 || index >= MW_RESIZE_HANDLES) return;
+    uint64_t gesture = win->resizeGestures[index];
+    if (!r_is_objc_ptr(gesture)) return;
+    int64_t state = (int64_t)r_msg2_main(gesture, "state", 0, 0, 0, 0);
+    if (state == 1) {
+        win->resizeActive = true;
+        win->resizeActiveIndex = index;
+        win->resizeStartX = win->x;
+        win->resizeStartY = win->y;
+        win->resizeStartW = win->w;
+        win->resizeStartH = win->h;
+        mw_bring_to_front(win);
+    } else if (state == 2 && win->resizeActive && win->resizeActiveIndex == index) {
+        MWCGPoint t = {0, 0};
+        if (!mw_get_point(gesture, "translationInView:", win->referenceView, &t)) return;
+        int dir = win->resizeDirs[index];
+        double minW = 160.0;
+        double minH = win->titleH + 80.0;
+        double nx = win->resizeStartX;
+        double ny = win->resizeStartY;
+        double nw = win->resizeStartW;
+        double nh = win->resizeStartH;
+        if (dir & MW_RESIZE_LEFT) {
+            nw = win->resizeStartW - t.x;
+            if (nw < minW) nw = minW;
+            nx = win->resizeStartX + (win->resizeStartW - nw);
+        } else if (dir & MW_RESIZE_RIGHT) {
+            nw = win->resizeStartW + t.x;
+            if (nw < minW) nw = minW;
         }
+        if (dir & MW_RESIZE_TOP) {
+            nh = win->resizeStartH - t.y;
+            if (nh < minH) nh = minH;
+            ny = win->resizeStartY + (win->resizeStartH - nh);
+        } else if (dir & MW_RESIZE_BOTTOM) {
+            nh = win->resizeStartH + t.y;
+            if (nh < minH) nh = minH;
+        }
+        win->x = nx;
+        win->y = ny;
+        win->w = nw;
+        win->h = nh;
+        mw_layout_window_geometry(win);
+    } else if (state == 3 || state == 4 || state == 5) {
+        if (win->resizeActive && win->resizeActiveIndex == index)
+            win->resizeActive = false;
     }
 }
 
@@ -2473,15 +2553,17 @@ static void mw_tick_window(MWWindow *win, double now)
 
     if (win->panTitle) mw_handle_gesture_state(win, win->panTitle, 4);
     if (!win->used) return;
-    if (win->panResize) mw_handle_gesture_state(win, win->panResize, 5);
-    if (!win->used) return;
     if (win->btnClose) mw_handle_gesture_state(win, win->btnClose, 0);
     if (!win->used) return;
     if (win->btnMin) mw_handle_gesture_state(win, win->btnMin, 1);
     if (!win->used) return;
     if (win->btnMax) mw_handle_gesture_state(win, win->btnMax, 2);
     if (!win->used) return;
-    if (win->btnHandle) mw_handle_gesture_state(win, win->btnHandle, 3);
+    for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+        if (!win->resizeGestures[i]) continue;
+        mw_handle_resize_gesture(win, i);
+        if (!win->used) return;
+    }
 }
 
 static void mw_tick_switcher(double now)
