@@ -20,6 +20,29 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink {
+                        DeviceInformationView()
+                    } label: {
+                        AstralDeviceSummary()
+                    }
+                    .listRowBackground(
+                        LinearGradient(colors: [Color(red: 0.19, green: 0.12, blue: 0.38), .black],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                }
+                Section {
+                    NavigationLink {
+                        AppearanceWorkbench()
+                    } label: {
+                        Label("Astral Studio", systemImage: "wand.and.stars")
+                    }
+                    NavigationLink {
+                        AstralLibrary()
+                    } label: {
+                        Label("Saved Layouts", systemImage: "square.stack.fill")
+                    }
+                }
                 AlertsSection
                 KRWSection
                 RCSection

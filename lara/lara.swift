@@ -9,7 +9,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum taboptions {
-    case applying, tweaks, files, logs
+    case applying, tweaks, library, files, logs, settings
 }
 
 let g_isunsupported: Bool = isunsupported()
@@ -25,6 +25,8 @@ struct lara: App {
     @AppStorage("showFMInTabs") private var showfmintabs: Bool = true
     @AppStorage("logsdisplaymode") private var logsdisplaymode: logsdisplaymode = .toolbar
     @AppStorage("kernelBackend") private var selectedKernelBackend: kernelbackend = .auto
+    @AppStorage("astral.theme") private var theme = "System"
+    @AppStorage("astral.accent") private var accent = "Violet"
     @State private var selectedtab: taboptions = .applying
     
     init() {
@@ -51,36 +53,42 @@ struct lara: App {
             TabView(selection: $selectedtab) {
                 ContentView()
                     .tabItem {
-                        Image(systemName: "wrench.and.screwdriver.fill")
+                        Label("Home", systemImage: "wrench.and.screwdriver.fill")
                     }
                     .tag(taboptions.applying)
                 
-                // this has gotta fucking go
                 TweaksView(mgr: mgr)
                     .tabItem {
-                        Image(systemName: "ant.fill")
+                        Label("Customize", systemImage: "slider.horizontal.3")
                     }
                     .tag(taboptions.tweaks)
-                
-                
-                // i'm gonna strangle you root (the weight of your actions will crush you)
+
+                if !showfmintabs || logsdisplaymode != .tabs {
+                    NavigationStack { AstralLibrary() }
+                        .tabItem { Label("Library", systemImage: "square.stack.fill") }
+                        .tag(taboptions.library)
+                }
                 if showfmintabs {
                     SantanderView(startPath: "/")
                         .tabItem {
-                            Image(systemName: "folder.fill")
+                            Label("Files", systemImage: "folder.fill")
                         }
                         .tag(taboptions.files)
                 }
                 
-                // this too
                 if logsdisplaymode == .tabs {
                     LogsView(logger: globallogger)
                         .tabItem {
-                            Image(systemName: "terminal")
+                            Label("Logs", systemImage: "terminal")
                         }
                         .tag(taboptions.logs)
                 }
+                SettingsView()
+                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                    .tag(taboptions.settings)
             }
+            .tint(AstralPalette.color(accent))
+            .preferredColorScheme(theme == "System" ? nil : (theme == "Light" ? .light : .dark))
             .environmentObject(mgr)
             .overlay {
                 if mgr.showrespring {

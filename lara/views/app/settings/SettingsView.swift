@@ -42,6 +42,8 @@ enum logsdisplaymode: String, CaseIterable {
 }
 
 struct SettingsView: View {
+    @AppStorage("astral.theme") private var theme = "System"
+    @AppStorage("astral.accent") private var accent = "Violet"
     @State private var appIcon = AstralIcon.current
     @EnvironmentObject var mgr: laramgr
     
@@ -86,6 +88,25 @@ struct SettingsView: View {
                     NavigationLink("Credits", destination: CreditsView())
                 }
                 
+                Section {
+                    Picker("Appearance", selection: $theme) {
+                        ForEach(["System", "Light", "Dark"], id: \.self) { option in
+                            Text(option).tag(option)
+                        }
+                    }
+                    Picker("Accent Color", selection: $accent) {
+                        ForEach(AstralPalette.names, id: \.self) { option in
+                            Label {
+                                Text(option)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(AstralPalette.color(option))
+                            }.tag(option)
+                        }
+                    }
+                } header: {
+                    Label("Personalization", systemImage: "paintpalette.fill")
+                }
+
                 Section {
                     Picker("", selection: $selectedMethod) {
                         ForEach(method.allCases, id: \.self) { method in
@@ -488,6 +509,20 @@ private struct AstralIconPicker: View {
             } catch {
                 failure = error.localizedDescription
             }
+        }
+    }
+}
+
+enum AstralPalette {
+    static let names = ["Violet", "Ocean", "Rose", "Mint", "Amber"]
+
+    static func color(_ name: String) -> Color {
+        switch name {
+        case "Ocean": return .blue
+        case "Rose": return .pink
+        case "Mint": return .teal
+        case "Amber": return .orange
+        default: return Color(red: 0.545, green: 0.361, blue: 0.965)
         }
     }
 }

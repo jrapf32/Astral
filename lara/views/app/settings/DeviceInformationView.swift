@@ -105,3 +105,41 @@ private struct DeviceStorage: Sendable {
         return DeviceStorage(total: total, free: free)
     }
 }
+
+struct AstralDeviceSummary: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var storage: DeviceStorage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image("AppIconPreview")
+                    .resizable()
+                    .frame(width: 58, height: 58)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(UIDevice.current.model).font(.title2.bold())
+                    Text("\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.82))
+                }
+            }
+            if let storage {
+                VStack(alignment: .leading, spacing: 7) {
+                    ProgressView(value: storage.usedFraction)
+                        .tint(Color(red: 0.72, green: 0.61, blue: 1))
+                        .accessibilityLabel("Storage used")
+                    Text("\(storage.size(storage.free)) free of \(storage.size(storage.total))")
+                        .font(.footnote.monospacedDigit())
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.vertical, 10)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            let value = await Task.detached(priority: .utility) { DeviceStorage.read() }.value
+            if !Task.isCancelled { storage = value }
+        }
+    }
+}

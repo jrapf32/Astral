@@ -48,7 +48,8 @@ struct TweaksView: View {
                         }
                     }
                     Section {
-                        NavigationLink("Appearance previews") { AppearanceWorkbench() }
+                        NavigationLink("Astral Studio") { AppearanceWorkbench() }
+                        NavigationLink("Saved Layouts") { AstralLibrary() }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
                         NavigationLink("Manage Tweaks", destination: LaraLoaderScreen())
@@ -57,7 +58,7 @@ struct TweaksView: View {
                     deviceTools.disabled(!mgr.dsready)
                 }
             }
-            .navigationTitle("Tweaks")
+            .navigationTitle("Customize")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Search customization settings")
             .sheet(isPresented: $managingFavorites) {

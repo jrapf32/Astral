@@ -13,7 +13,18 @@ private struct AppearanceDraft: Codable, Equatable {
     }
 }
 
+private struct AstralLayoutStore: Codable {
+    let preview: AppearanceDraft
+    var presets: [String: AppearanceDraft]
+}
+
 struct AppearanceWorkbench: View {
+    private let initialPreset: String?
+
+    init(preset: String? = nil) {
+        initialPreset = preset
+    }
+
     @AppStorage("lara.appearance.preview.v1") private var saved = Data()
     @State private var draft = AppearanceDraft()
     @State private var presets: [String: AppearanceDraft] = [:]
@@ -27,11 +38,17 @@ struct AppearanceWorkbench: View {
         Form {
             Section {
                 mockup
+            }
+            Section("Layout") {
                 Stepper("Columns: \(draft.columns)", value: $draft.columns, in: 3...6)
                 Stepper("Rows: \(draft.rows)", value: $draft.rows, in: 4...8)
                 Toggle("Show dock", isOn: $draft.dock)
                 Toggle("Glass background", isOn: $draft.glass)
-                Slider(value: $draft.tint, in: 0...1) { Text("Tint") }
+                HStack {
+                    Image(systemName: "paintpalette.fill").foregroundStyle(Color(hue: draft.tint, saturation: 0.75, brightness: 0.9))
+                    Slider(value: $draft.tint, in: 0...1) { Text("Tint") }
+                        .tint(Color(hue: draft.tint, saturation: 0.75, brightness: 0.9))
+                }
                 Button("Reset preview") {
                     draft = AppearanceDraft()
                     name = ""
@@ -64,26 +81,30 @@ struct AppearanceWorkbench: View {
                 }
             }
         }
-        .navigationTitle("Appearance preview")
+        .navigationTitle("Astral Studio")
         .onAppear {
-            guard !loaded else { return }
+            let firstVisit = !loaded
             loaded = true
             guard !saved.isEmpty else { return }
-            guard let state = try? JSONDecoder().decode(Storage.self, from: saved),
+            guard let state = try? JSONDecoder().decode(AstralLayoutStore.self, from: saved),
                   state.preview.valid else {
                 message = "Could not read the saved preview. Defaults restored."
                 return
             }
-            draft = state.preview
+            if firstVisit { draft = state.preview }
+            presets = state.presets.filter { !$0.key.isEmpty && $0.key.count <= 32 && $0.value.valid }
+            if firstVisit, let initialPreset, let layout = presets[initialPreset] {
+                draft = layout
+                name = ""
+            }
+        }
+        .onChange(of: saved) { data in
+            guard let state = try? JSONDecoder().decode(AstralLayoutStore.self, from: data) else { return }
             presets = state.presets.filter { !$0.key.isEmpty && $0.key.count <= 32 && $0.value.valid }
         }
         .onChange(of: draft) { _ in _ = persist() }
     }
 
-    private struct Storage: Codable {
-        let preview: AppearanceDraft
-        let presets: [String: AppearanceDraft]
-    }
 
     private func save() {
         guard (1...32).contains(title.count), draft.valid else {
@@ -110,7 +131,7 @@ struct AppearanceWorkbench: View {
     private func persist() -> Bool {
         guard loaded, draft.valid else { return false }
         do {
-            saved = try JSONEncoder().encode(Storage(preview: draft, presets: presets))
+            saved = try JSONEncoder().encode(AstralLayoutStore(preview: draft, presets: presets))
             return true
         } catch {
             message = "Could not save the preview."
@@ -149,5 +170,88 @@ struct AppearanceWorkbench: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview of \(draft.columns) columns and \(draft.rows) rows")
+    }
+}
+
+struct AstralLibrary: View {
+    @AppStorage("lara.appearance.preview.v1") private var saved = Data()
+    @State private var search = ""
+    @State private var removal: String?
+
+    private var layouts: [String: AppearanceDraft] {
+        guard let state = try? JSONDecoder().decode(AstralLayoutStore.self, from: saved) else { return [:] }
+        return state.presets.filter { $0.value.valid }
+    }
+
+    var body: some View {
+        let all = layouts
+        let keys = all.keys.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return List {
+            Section {
+                NavigationLink {
+                    AppearanceWorkbench()
+                } label: {
+                    Label("Open Astral Studio", systemImage: "wand.and.stars")
+                }
+            }
+            Section("Saved layouts") {
+                if all.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.largeTitle).foregroundStyle(Color.accentColor)
+                        Text("Your first layout").font(.headline)
+                        Text("Open Astral Studio, adjust the preview, then give it a name and save it here.")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+                } else if keys.isEmpty {
+                    Button("No matches. Clear search") { search = "" }
+                }
+                ForEach(keys, id: \.self) { key in
+                    if let layout = all[key] {
+                        NavigationLink {
+                            AppearanceWorkbench(preset: key)
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "square.grid.3x3.fill")
+                                    .font(.title2).foregroundStyle(.white)
+                                    .frame(width: 48, height: 48)
+                                    .background(Color(hue: layout.tint, saturation: 0.72, brightness: 0.78).gradient,
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(key).font(.headline)
+                                    Text(summary(layout)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .swipeActions {
+                            Button("Delete", role: .destructive) { removal = key }
+                        }
+                        .contextMenu {
+                            ShareLink(item: "\(key) · Astral Studio\n\(summary(layout))\nGlass: \(layout.glass ? "On" : "Off")\nTint: \(Int((layout.tint * 100).rounded()))%")
+                            Button("Delete", role: .destructive) { removal = key }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Library")
+        .searchable(text: $search, prompt: "Find a layout")
+        .confirmationDialog("Delete this saved layout?", isPresented: Binding(
+            get: { removal != nil },
+            set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { key in
+            Button("Delete \(key)", role: .destructive) {
+                guard var state = try? JSONDecoder().decode(AstralLayoutStore.self, from: saved) else { return }
+                state.presets.removeValue(forKey: key)
+                if let data = try? JSONEncoder().encode(state) { saved = data }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func summary(_ layout: AppearanceDraft) -> String {
+        "\(layout.columns) × \(layout.rows) · \(layout.dock ? "Dock visible" : "Dock hidden")"
     }
 }
