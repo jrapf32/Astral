@@ -23,6 +23,7 @@ struct LaraStorageView: View {
                 Text("Astral starts a new log at launch and restarts the file when the next entry would exceed 4 MiB. Use the trash button in Logs to clear it sooner.")
             }
         }
+        .astralSurface()
         .navigationTitle("Astral Storage")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: revision) {

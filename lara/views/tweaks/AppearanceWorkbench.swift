@@ -38,8 +38,10 @@ struct AppearanceWorkbench: View {
         Form {
             Section {
                 mockup
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4))
             }
-            Section("Layout") {
+            Section {
                 Stepper("Columns: \(draft.columns)", value: $draft.columns, in: 3...6)
                 Stepper("Rows: \(draft.rows)", value: $draft.rows, in: 4...8)
                 Toggle("Show dock", isOn: $draft.dock)
@@ -54,8 +56,10 @@ struct AppearanceWorkbench: View {
                     name = ""
                     message = ""
                 }
+            } header: {
+                Label("Layout", systemImage: "square.grid.3x3")
             } footer: {
-                Text("This is a layout mockup. Changes stay in Astral and do not change your Home Screen.")
+                Text("This preview stays in Astral. Your Home Screen is unchanged.")
             }
             Section("Saved previews") {
                 TextField("Preset name", text: $name)
@@ -81,6 +85,7 @@ struct AppearanceWorkbench: View {
                 }
             }
         }
+        .astralSurface()
         .navigationTitle("Astral Studio")
         .onAppear {
             let firstVisit = !loaded
@@ -142,21 +147,20 @@ struct AppearanceWorkbench: View {
     private var mockup: some View {
         let tint = Color(hue: draft.tint, saturation: 0.7, brightness: 0.85)
         return VStack(spacing: 12) {
+            Capsule().fill(.black.opacity(0.8)).frame(width: 48, height: 10)
             Grid(horizontalSpacing: 10, verticalSpacing: 7) {
                 ForEach(0..<draft.rows, id: \.self) { row in
                     GridRow {
                         ForEach(0..<draft.columns, id: \.self) { column in
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(.white.opacity((row + column).isMultiple(of: 3) ? 0.88 : 0.52))
-                                .frame(width: 19, height: 19)
+                            AstralGlyph(index: row * draft.columns + column, tint: tint)
                         }
                     }
                 }
             }
             if draft.dock {
                 HStack(spacing: 12) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 5).fill(tint).frame(width: 19, height: 19)
+                    ForEach(0..<4, id: \.self) { index in
+                        AstralGlyph(index: index + 3, tint: tint)
                     }
                 }
                 .padding(9)
@@ -167,7 +171,10 @@ struct AppearanceWorkbench: View {
         .padding(14)
         .background(LinearGradient(colors: [tint, .black], startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: 22))
+        .overlay { RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.25), lineWidth: 1) }
+        .shadow(color: tint.opacity(0.28), radius: 14, y: 5)
         .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview of \(draft.columns) columns and \(draft.rows) rows")
     }
@@ -192,7 +199,7 @@ struct AstralLibrary: View {
                 NavigationLink {
                     AppearanceWorkbench()
                 } label: {
-                    Label("Open Astral Studio", systemImage: "wand.and.stars")
+                    AstralRow("Open Astral Studio", "wand.and.stars", .indigo, detail: "Create a new layout")
                 }
             }
             Section("Saved layouts") {
@@ -214,9 +221,8 @@ struct AstralLibrary: View {
                             AppearanceWorkbench(preset: key)
                         } label: {
                             HStack(spacing: 14) {
-                                Image(systemName: "square.grid.3x3.fill")
-                                    .font(.title2).foregroundStyle(.white)
-                                    .frame(width: 48, height: 48)
+                                AstralMiniature(columns: layout.columns, rows: layout.rows, dock: layout.dock)
+                                    .frame(width: 50, height: 62)
                                     .background(Color(hue: layout.tint, saturation: 0.72, brightness: 0.78).gradient,
                                                 in: RoundedRectangle(cornerRadius: 12))
                                 VStack(alignment: .leading, spacing: 4) {
@@ -236,6 +242,7 @@ struct AstralLibrary: View {
                 }
             }
         }
+        .astralSurface()
         .navigationTitle("Library")
         .searchable(text: $search, prompt: "Find a layout")
         .confirmationDialog("Delete this saved layout?", isPresented: Binding(
@@ -253,5 +260,48 @@ struct AstralLibrary: View {
 
     private func summary(_ layout: AppearanceDraft) -> String {
         "\(layout.columns) × \(layout.rows) · \(layout.dock ? "Dock visible" : "Dock hidden")"
+    }
+}
+
+private struct AstralGlyph: View {
+    let index: Int
+    let tint: Color
+    private static let icons = ["sun.max.fill", "message.fill", "camera.fill", "music.note",
+                                "cloud.fill", "map.fill", "clock.fill", "heart.fill", "star.fill"]
+
+    var body: some View {
+        Image(systemName: Self.icons[index % Self.icons.count])
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(index.isMultiple(of: 3) ? tint : Color.white)
+            .frame(width: 20, height: 20)
+            .background((index.isMultiple(of: 3) ? Color.white : Color.black.opacity(0.42)).gradient,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+private struct AstralMiniature: View {
+    let columns: Int
+    let rows: Int
+    let dock: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let dx = (size.width - 12) / CGFloat(columns)
+            let dy = (size.height - (dock ? 22 : 12)) / CGFloat(rows)
+            let side = min(dx, dy) * 0.72
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let x = 6 + CGFloat(column) * dx + (dx - side) / 2
+                    let y = 6 + CGFloat(row) * dy + (dy - side) / 2
+                    let tile = CGRect(x: x, y: y, width: side, height: side)
+                    context.fill(Path(roundedRect: tile, cornerRadius: 1), with: .color(.white.opacity(0.9)))
+                }
+            }
+            if dock {
+                let bar = CGRect(x: 6, y: size.height - 12, width: size.width - 12, height: 6)
+                context.fill(Path(roundedRect: bar, cornerRadius: 3), with: .color(.white.opacity(0.55)))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

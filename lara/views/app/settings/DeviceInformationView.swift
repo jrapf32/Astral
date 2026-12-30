@@ -45,6 +45,7 @@ struct DeviceInformationView: View {
                 Text("Shows the storage volume available to Astral. Pull down to refresh.")
             }
         }
+        .astralSurface()
         .navigationTitle("Device Information")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: phase) {
@@ -119,11 +120,17 @@ struct AstralDeviceSummary: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(UIDevice.current.model).font(.title2.bold())
+                    Text(UIDevice.current.model).font(.title2.bold().width(.expanded))
                     Text("\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
                         .font(.subheadline).foregroundStyle(.white.opacity(0.82))
                 }
             }
+            HStack(spacing: 16) {
+                Label("\(ProcessInfo.processInfo.processorCount) cores", systemImage: "cpu")
+                Label(ByteCountFormatter.string(fromByteCount: Int64(clamping: ProcessInfo.processInfo.physicalMemory), countStyle: .memory), systemImage: "memorychip")
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.white.opacity(0.9))
             if let storage {
                 VStack(alignment: .leading, spacing: 7) {
                     ProgressView(value: storage.usedFraction)

@@ -27,7 +27,7 @@ struct ContentView: View {
                         AstralDeviceSummary()
                     }
                     .listRowBackground(
-                        LinearGradient(colors: [Color(red: 0.19, green: 0.12, blue: 0.38), .black],
+                        LinearGradient(colors: [Color(red: 0.26, green: 0.15, blue: 0.52), Color(red: 0.065, green: 0.048, blue: 0.16), .black],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                     )
                 }
@@ -35,12 +35,12 @@ struct ContentView: View {
                     NavigationLink {
                         AppearanceWorkbench()
                     } label: {
-                        Label("Astral Studio", systemImage: "wand.and.stars")
+                        AstralRow("Astral Studio", "wand.and.stars", .indigo, detail: "Preview a Home Screen layout")
                     }
                     NavigationLink {
                         AstralLibrary()
                     } label: {
-                        Label("Saved Layouts", systemImage: "square.stack.fill")
+                        AstralRow("Saved Layouts", "square.stack.fill", .teal, detail: "Browse your presets")
                     }
                 }
                 AlertsSection
@@ -52,6 +52,7 @@ struct ContentView: View {
                     InlineLogSection(logger: globallogger)
                 }
             }
+            .astralSurface()
             .navigationTitle("Astral")
             .toolbar {
                 if selectedlogsdisplaymode == .toolbar {

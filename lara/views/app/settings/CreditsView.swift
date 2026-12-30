@@ -11,6 +11,20 @@ struct CreditsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    VStack(spacing: 8) {
+                        Image("AppIconPreview")
+                            .resizable().frame(width: 78, height: 78)
+                            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                            .shadow(color: .purple.opacity(0.3), radius: 14)
+                            .accessibilityHidden(true)
+                        Text("Astral").font(.title.bold())
+                        Text("Version \(AppInfo.appVersion) · Build \(AppInfo.appBuild)")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+                .listRowBackground(Color.clear)
                 Section("Main Developers") {
                     LinkCreditCell(name: "jrapf32", description: "Main Developer", url: "https://github.com/jrapf32") {
                         LinkCreditIcon(url: "https://github.com/jrapf32.png")
@@ -62,6 +76,7 @@ struct CreditsView: View {
                     }
                 }
             }
+            .astralSurface()
             .navigationTitle("Credits")
         }
     }

@@ -48,8 +48,12 @@ struct TweaksView: View {
                         }
                     }
                     Section {
-                        NavigationLink("Astral Studio") { AppearanceWorkbench() }
-                        NavigationLink("Saved Layouts") { AstralLibrary() }
+                        NavigationLink { AppearanceWorkbench() } label: {
+                            AstralRow("Astral Studio", "wand.and.stars", .indigo, detail: "Grid, dock and color")
+                        }
+                        NavigationLink { AstralLibrary() } label: {
+                            AstralRow("Saved Layouts", "square.stack.fill", .teal)
+                        }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
                         NavigationLink("Manage Tweaks", destination: LaraLoaderScreen())
@@ -58,6 +62,7 @@ struct TweaksView: View {
                     deviceTools.disabled(!mgr.dsready)
                 }
             }
+            .astralSurface()
             .navigationTitle("Customize")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Search customization settings")
@@ -80,9 +85,10 @@ struct TweaksView: View {
                                 .accessibilityValue(selected ? "Favorite" : "Not a favorite")
                             }
                         } footer: {
-                            Text("Selected screens appear at the top of Tweaks in the order you add them.")
+                            Text("Selected screens appear at the top of Customize in the order you add them.")
                         }
                     }
+                    .astralSurface()
                     .navigationTitle("Favorites")
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {

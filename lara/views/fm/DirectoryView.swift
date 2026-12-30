@@ -213,6 +213,7 @@ struct santanderdirview: View {
                 }
             }
         }
+        .astralSurface()
         .navigationTitle(item.path == "/" ? "/" : item.name)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .onAppear {
@@ -424,7 +425,10 @@ struct santanderdirview: View {
         HStack(spacing: 12) {
             Image(systemName: entry.icon)
                 .foregroundColor(entry.isdir ? .accentColor : .secondary)
-                .frame(width: 22)
+                .frame(width: 34, height: 34)
+                .background((entry.isdir ? Color.accentColor : Color.secondary).opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.display)

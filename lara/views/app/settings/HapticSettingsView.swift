@@ -43,6 +43,7 @@ struct HapticSettingsView: View {
             }
             .disabled(!enabled)
         }
+        .astralSurface()
         .navigationTitle("Haptics")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

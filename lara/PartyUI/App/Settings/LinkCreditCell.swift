@@ -31,18 +31,20 @@ public struct LinkCreditCell<Icon: View>: View {
                     Text(name)
                         .fontWeight(.semibold)
                     Text(description)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                         .font(.subheadline)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if !url.isEmpty {
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "arrow.up.right")
                         .fontWeight(.semibold)
                         .foregroundStyle(.tertiary)
                         .imageScale(.small)
                 }
             }
+            .padding(.vertical, 5)
         }
         .foregroundStyle(Color(.label))
     }

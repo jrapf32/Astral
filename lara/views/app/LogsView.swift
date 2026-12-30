@@ -28,6 +28,7 @@ struct LogsView: View {
                 }
             }
             .environment(\.defaultMinListRowHeight, plain ? 0 : 44)
+            .astralSurface()
             .navigationTitle("Logs")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {

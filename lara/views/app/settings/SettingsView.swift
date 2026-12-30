@@ -76,33 +76,25 @@ struct SettingsView: View {
                     NavigationLink {
                         AstralIconPicker(selected: $appIcon)
                     } label: {
-                        LabeledContent("App Icon", value: appIcon.title)
+                        LabeledContent { Text(appIcon.title) } label: { AstralRow("App Icon", "app.fill", .purple) }
                     }
                     .onAppear { appIcon = AstralIcon.current }
-                    NavigationLink("Astral Storage") { LaraStorageView() }
+                    NavigationLink { LaraStorageView() } label: { AstralRow("Astral Storage", "internaldrive.fill", .indigo) }
                     NavigationLink {
                         DeviceInformationView()
                     } label: {
-                        Label("Device Information", systemImage: "info.circle")
+                        AstralRow("Device Information", "info.circle.fill", .blue)
                     }
-                    NavigationLink("Credits", destination: CreditsView())
+                    NavigationLink { CreditsView() } label: { AstralRow("Credits", "person.2.fill", .pink) }
                 }
                 
                 Section {
                     Picker("Appearance", selection: $theme) {
-                        ForEach(["System", "Light", "Dark"], id: \.self) { option in
+                        ForEach(["System", "Light", "Dark", "OLED Black"], id: \.self) { option in
                             Text(option).tag(option)
                         }
                     }
-                    Picker("Accent Color", selection: $accent) {
-                        ForEach(AstralPalette.names, id: \.self) { option in
-                            Label {
-                                Text(option)
-                            } icon: {
-                                Image(systemName: "circle.fill").foregroundStyle(AstralPalette.color(option))
-                            }.tag(option)
-                        }
-                    }
+                    AstralSwatches(selection: $accent)
                 } header: {
                     Label("Personalization", systemImage: "paintpalette.fill")
                 }
@@ -250,7 +242,7 @@ struct SettingsView: View {
                     NavigationLink {
                         HapticSettingsView()
                     } label: {
-                        Label("Haptics", systemImage: "waveform")
+                        AstralRow("Haptics", "waveform", .teal)
                     }
                     NavigationLink("Local Diagnostics") { DiagnosticsSummary() }
                     Toggle("Disable Log Dividers", isOn: $loggerNoBS)
@@ -330,6 +322,7 @@ struct SettingsView: View {
                 }
                 #endif
             }
+            .astralSurface()
             .navigationTitle("Settings")
             .fileImporter(isPresented: $showkcacheimport, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 switch result {
@@ -481,6 +474,7 @@ private struct AstralIconPicker: View {
                 }
             }
         }
+        .astralSurface()
         .navigationTitle("App Icon")
         .onAppear { selected = AstralIcon.current }
         .onChange(of: scenePhase) { phase in
@@ -525,4 +519,98 @@ enum AstralPalette {
         default: return Color(red: 0.545, green: 0.361, blue: 0.965)
         }
     }
+}
+
+private struct AstralSwatches: View {
+    @Binding var selection: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LabeledContent("Accent Color", value: selection)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 60), spacing: 6)], alignment: .leading) {
+                ForEach(AstralPalette.names, id: \.self) { name in
+                    Button {
+                        selection = name
+                    } label: {
+                        Circle()
+                            .fill(AstralPalette.color(name).gradient)
+                            .frame(width: 32, height: 32)
+                            .overlay {
+                                if selection == name {
+                                    Image(systemName: "checkmark")
+                                        .font(.footnote.bold()).foregroundStyle(.white)
+                                        .shadow(radius: 2)
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(name))
+                    .accessibilityAddTraits(selection == name ? .isSelected : [])
+                }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+struct AstralRow: View {
+    let title: String
+    let symbol: String
+    let color: Color
+    let detail: String?
+
+    init(_ title: String, _ symbol: String, _ color: Color, detail: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.detail = detail
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).fontWeight(.medium)
+                if let detail {
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, detail == nil ? 1 : 5)
+    }
+}
+
+private struct AstralSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("astral.theme") private var theme = "System"
+    @AppStorage("astral.accent") private var accent = "Violet"
+
+    func body(content: Content) -> some View {
+        let base = Color(uiColor: .systemGroupedBackground)
+        let tint = AstralPalette.color(accent)
+        return content
+            .scrollContentBackground(.hidden)
+            .background {
+                if theme == "OLED Black" {
+                    Color.black.ignoresSafeArea()
+                } else {
+                    LinearGradient(colors: [tint.opacity(scheme == .dark ? 0.21 : 0.12), .clear, .clear],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .background(base)
+                        .ignoresSafeArea()
+                }
+            }
+            .tint(tint)
+    }
+}
+
+extension View {
+    func astralSurface() -> some View { modifier(AstralSurface()) }
 }
