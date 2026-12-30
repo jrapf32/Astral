@@ -1,133 +1,118 @@
 <div align="center">
-  <img src="https://github.com/rooootdev/lara/blob/main/lara.png?raw=true" alt="LARA logo" width="160">
-  <h1>LARA Terminus</h1>
-  <p>Customize your iPhone or iPad with tools for fonts, Home Screen layouts, the status bar, and more.</p>
-  <p><a href="#what-were-working-on">Development</a> · <a href="#support">Compatibility</a> · <a href="#features">Features</a> · <a href="#known-issues">Known issues</a> · <a href="#credits">Credits</a></p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/AppIconPreview.imageset/AppIconPreview.png">
+    <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/AppIconPreview.imageset/AppIconLight.png" width="116" alt="Astral’s violet glass star">
+  </picture>
+  <h1>Astral</h1>
+  <p><strong>Your iOS. Your universe.</strong></p>
+  <p>Preview Home Screen layouts, explore icon themes, and personalize your iPhone or iPad.</p>
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#astral-ui">New interface</a> ·
+    <a href="#app-icons">Icons</a> ·
+    <a href="#compatibility">Compatibility</a> ·
+    <a href="#feedback">Feedback</a> ·
+    <a href="#credits">Credits</a>
+  </p>
 </div>
 
-We’re [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234), the developers behind this fork of [rooootdev’s LARA](https://github.com/rooootdev/lara). LARA Terminus uses **DarkSword** on supported earlier versions of iOS and **Terminus** on supported iOS 27 builds.
+**Astral** is the new name for **LARA Terminus**, a community fork of [LARA](https://github.com/rooootdev/lara) maintained by [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234).
 
-Follow [main1](https://github.com/jrapf32/lara-terminus/tree/main1) for the current app. We’re developing a future redesign separately in [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui).
-
-## What we’re working on
-
-| Branch | Current focus |
-| --- | --- |
-| [main1](https://github.com/jrapf32/lara-terminus/tree/main1) · **Main development (default)** | Bringing together appearance search, icon themes, DarkBoard, Liquid Glass controls, passcode styling, and file transfers over FTP. We’re also testing effects like Snow and Gravity Lite on iPhone. |
-| [terminus-ios27](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27) | Improving stability on iOS 27, reducing storage used by temporary files, and adding diagnostics to help explain failures. |
-| [terminus-ios27-ui](https://github.com/jrapf32/lara-terminus/tree/terminus-ios27-ui) · **Future app redesign** | Rebuilding the interface in SwiftUI with a device dashboard, tweak previews, a file browser, and appearance preferences. |
-
-These branches are under development. Features vary by branch, device, and iOS build. On some devices a tweak can show **Applied** without a visible change. We’re tracking that behavior alongside Gravity Lite issues on iPhone.
-
-## Support
-| iOS Version | Support Status |
-| - | - |
-| iOS 16.x |  Possible ¹ |
-| iOS 16.7.2 |  Tested, needs more testing |
-| iOS 17.0 - iOS 18.7.1 | Supported |
-| iOS 18.7.2+ | Not Supported |
-| iOS 26.0 - iOS 26.0.1 | Supported |
-| iOS 26.1+ | Not Supported |
-| iOS 27.0 - iOS 27.2.1 | Supported (Terminus ANE backend) ² |
-| iOS 27.3+ | Not Supported |
-
-¹ While *technically* affected by the exploit lara abuses, offsets havent been found for these versions and lara therefore doesnt support them.
-² iOS 27.x uses the Terminus ANE kernel read/write backend instead of DarkSword. It requires the exact kernelcache for the running device/build (downloaded and cached automatically) and a compatible ANE layout. Terminus derives addresses and carrier geometry at runtime rather than using a fixed device-profile table. Upstream-validated pairs include iPhone 11 / 11 Pro / 11 Pro Max, iPhone SE (2nd generation), iPad mini (A17 Pro), iPhone 18 Pro and iPhone Duo; unsupported or ambiguous layouts fail cleanly at init.
-
-Important Notes:
-- YMMV on M-series CPUs. If you are on an M-series device, try going to lara settings, selecting `Modify Offsets`, and setting `t1sz_boot` to `0x11`.
-- Issues involving lara not working on either unsupported or *technically* supported versions will be closed immediately.
-
-## Original LARA releases
-
-The links below are for [rooootdev/lara](https://github.com/rooootdev/lara). See [LARA Terminus releases](https://github.com/jrapf32/lara-terminus/releases) for builds published by this fork.
-<p align="center">
-  <h3>Latest Stable</h3>
-  <a href="https://celloserenity.github.io/altdirect/?url=https://raw.githubusercontent.com/rooootdev/lara/refs/heads/main/source.json" target="_blank">
-    <img src="https://github.com/CelloSerenity/altdirect/blob/main/assets/png/AltSource_Blue.png?raw=true" alt="Add AltSource" width="200">
-  </a>
-  <a href="https://github.com/rooootdev/lara/releases/download/0.2/lara_v0.2.ipa" target="_blank">
-    <img src="https://github.com/CelloSerenity/altdirect/blob/main/assets/png/Download_White.png?raw=true" alt="Download .ipa" width="200">
-  </a>
-
-  <h3>Latest Nightly</h3>
-  <a href="https://celloserenity.github.io/altdirect/?url=https://raw.githubusercontent.com/rooootdev/lara/refs/heads/main/source_nightly.json" target="_blank">
-    <img src="https://github.com/CelloSerenity/altdirect/blob/main/assets/png/AltSource_Blue.png?raw=true" alt="Add AltSource" width="200">
-  </a>
-  <a href="https://github.com/rooootdev/lara/releases/download/nightly/lara.ipa" target="_blank">
-    <img src="https://github.com/CelloSerenity/altdirect/blob/main/assets/png/Download_White.png?raw=true" alt="Download .ipa" width="200">
-  </a>
-</p>
+> [!IMPORTANT]
+> **Which version am I looking at?** Build 9 (`v0.9.0`) still carries the LARA Terminus release title. [`main1`](https://github.com/jrapf32/Astral/tree/main1) is the default development branch. The new dashboard, onboarding, and light icons are in [`astral`](https://github.com/jrapf32/Astral/tree/astral), a separate redesign in progress.
 
 ## Features
-### Implemented
-- Font Overwrite
-- Custom Overwrite
-- Card Overwrite
-- File Manager (Full Disk r/w)
-- MobileGestalt Editor
-- 3 App Bypass
-- DirtyZero 2
-- 5 App Dock
-- Status Bar Tweaks
-- Hide labels
-- Upside Down
-- Floating Dock (Broken)
-- Grid App Switcher
-- Performance HUD
-- JIT Enabler (only for apps with `get-task-allow`)
-- OTA Update Disabler
-- Screen Time Disabler 
-- App Decrypt
 
+| What you want to change | Where to start |
+| --- | --- |
+| Home Screen layout | Preview the number of rows and columns, dock visibility, glass background, and tint. Save several layouts to compare them. |
+| Icons and themes | Browse DarkBoard themes and explore icon shapes, labels, and fonts. |
+| Motion | Try Cylinder page transitions and Gravity’s physics effects together, or pick one at a time. |
+| System appearance | Explore Liquid Glass, passcode styling, and status bar options. Availability varies by device. |
+| Everyday navigation | Search customization settings and star the ones you use most. |
+| Astral itself | Choose an app icon, adjust haptics, inspect app storage, and review device information and logs. |
 
-### In development
-- FTP server for file transfers on [main1](https://github.com/jrapf32/lara-terminus/tree/main1)
+**Layouts are previews.** Saving a layout keeps it inside Astral. It does not rearrange your Home Screen.
 
-## Known Issues
-- the kernel may panic when lara is closed from the app switcher.
-- dirtyzero does not work.
-- apps don't detect JIT enabled however they are enabled.
-- remotecall is super bugged and may not work properly.
+## Astral UI
 
-### Fixes
-**kernelcache download fix (manual fallback):**
+The [redesign branch](https://github.com/jrapf32/Astral/tree/astral) introduces a five-step welcome screen. After the animated star, choose an appearance and accent, pick an icon, decide which dashboard sections start expanded, and finish setup. You can skip setup or revisit it from **Settings → Replay Welcome**.
 
-1. Download the IPSW tool for your device [here](https://github.com/blacktop/ipsw/releases/tag/v3.1.671).
-2. Extract the archive.
-3. Open Terminal.
-4. Navigate to the extracted folder:
-   ```sh
-   cd /path/to/ipsw_3.1.671_something_something/
-   ```
-5. Extract the kernel:
-   ```sh
-   ./ipsw extract --kernel [drag your ipsw here]
-   ```
-6. Get the kernelcache file.
-7. Transfer the kernelcache to your iPhone.
-8. In the Files app:
-   - Go to "On My iPhone" > "lara"
-   - Place the kernelcache file there.
-9. Rename the file to `kernelcache` (without extension).
+| Screen | What you’ll find |
+| --- | --- |
+| **Home** | Device model, battery and charging status, uptime, storage, and a rolling minute of CPU and estimated RAM readings. Tap a section heading to collapse it. |
+| **Customize** | Search, favorites, and your five most recently opened customization pages. |
+| **Library** | Find saved layouts by name, open them in Astral Studio, or share a text summary of their settings. |
+| **Files** | Browse folders, search by name, and preview files. You can hide this tab in Settings. |
+| **Settings** | Appearance, app icons, haptics, diagnostics, developer profiles, and a manual version check. |
 
-## Tips
-- deleting and redownloading kernelcache is known to fix many issues. do this before asking me for support.
-- closing and reopening the app can fix font change issues.
-- respringing is needed to apply springboard changes such as font changes.
+If **Files** and **Logs** are both tabs, open **Saved Layouts** from Home or Customize to reach the Library.
+
+### Make it yours
+
+- **Appearance** — Follow the system or choose Light, Dark, or OLED Black.
+- **Accent** — Choose Violet, Ocean, Rose, Mint, or Amber. Enter a six-digit HEX color or adjust RGB values to save your own swatch. Switching to a preset keeps your custom color.
+- **Search** — Tap the magnifying glass or press **⌘K** to find screens, settings, and saved layouts.
+- **Update notices** — Astral checks GitHub on launch and when returning from the background. **Ignore** hides the Home header notice until the app fully closes. The check compares version numbers only, so a higher release number may have different features from your branch.
+
+## App icons
+
+Choose a design under **Settings → App Icon**. The redesign pairs each original dark icon with a light version. On supported devices, the Home Screen appearance determines which version you see.
+
+| | Astral Star | Event Horizon | Polaris | Orbital A |
+| :--- | :---: | :---: | :---: | :---: |
+| **Light** | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/AppIconPreview.imageset/AppIconLight.png" alt="Astral Star, light" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/EventHorizonPreview.imageset/EventHorizonLight.png" alt="Event Horizon, light" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/PolarisPreview.imageset/PolarisLight.png" alt="Polaris, light" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/OrbitalAPreview.imageset/OrbitalALight.png" alt="Orbital A, light" width="76"> |
+| **Dark** | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/AppIconPreview.imageset/AppIconPreview.png" alt="Astral Star, dark" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/EventHorizonPreview.imageset/EventHorizonPreview.png" alt="Event Horizon, dark" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/PolarisPreview.imageset/PolarisPreview.png" alt="Polaris, dark" width="76"> | <img src="https://raw.githubusercontent.com/jrapf32/Astral/d4e6bce3a0baec85e81e8bda5d1344250ec57af4/lara/other/media.xcassets/OrbitalAPreview.imageset/OrbitalAPreview.png" alt="Orbital A, dark" width="76"> |
+
+## Compatibility
+
+Astral uses DarkSword on supported earlier releases and Terminus on supported iOS 27 builds. The table summarizes the project’s reported support. A listed version does not guarantee every feature works on every device.
+
+| iOS version | Project status |
+| --- | --- |
+| 16.7.2 | Tested on a limited basis |
+| Other 16.x builds | Unconfirmed |
+| 17.0 through 18.7.1 | Supported range |
+| 18.7.2 and later 18.x builds | Unsupported |
+| 26.0 through 26.0.1 | Supported range |
+| 26.1 and later 26.x builds | Unsupported |
+| 27.0 through 27.2.1 | Supported range, device and build dependent |
+| 27.3 and newer | Unsupported |
+
+### Known issues
+
+> [!WARNING]
+> Astral is experimental. The app can crash, and your device may restart unexpectedly. Keep a current backup of important data.
+
+- RemoteCall can be unstable. Closing Astral from the app switcher has been reported to cause a kernel panic.
+- Some customizations can display **Applied** without a visible change.
+- Floating Dock and DirtyZero have known issues. Some apps may report JIT status incorrectly.
+
+## Feedback
+
+[Report a bug](https://github.com/jrapf32/Astral/issues/new/choose) or [browse existing issues](https://github.com/jrapf32/Astral/issues). Include your device model, exact iOS version and build, Astral version or branch, and what you expected versus what happened. Remove personal information from screenshots and logs before posting.
 
 ## Credits
 
-- [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234) maintain LARA Terminus.
-- [rooootdev](https://github.com/rooootdev) and the [original LARA contributors](https://github.com/rooootdev/lara/graphs/contributors) built the project this fork is based on.
-- opa334 for the kernel exploit poc, ChOma and XPF
-- AppInstaller iOS for help with offsets
-- AlfieCG for libgrabkernel2
-- 0xjohnny for the OTA Update blocker implementation and the Terminus ANE kernel read/write backend
-- ecc521 for the freed-page KASLR slide resolver used by Terminus
-- forcequit for the Terminus RemoteCall work and layout records
-- [Revealer-team](https://github.com/Revealer-team) for developing [Terminus](https://github.com/Revealer-team/Terminus).
-- [vishalvinjapuri](https://github.com/vishalvinjapuri) for [ios-cylinder](https://github.com/vishalvinjapuri/ios-cylinder), integrated for the iOS 27 Cylinder page-swipe effects.
-- [Reed Weichler](https://github.com/rweichler) and [Ryan Nair](https://github.com/ryannair05) for [Cylinder](https://github.com/rweichler/cylinder) and [Cylinder-Reborn](https://github.com/ryannair05/Cylinder-Reborn), and the effect authors Beta382, cylgom, gertab, JGTweaks, KnifeOfPi, Qaanol, r_idn, rweichler, supermamon and ViktorX11 ([MIT](LICENSE-Cylinder)).
-- [ossieandco](https://github.com/Ping-2o/lara-f2/pull/238) for the Cylinder Live scroll-scrubbed animation approach on iOS 27.
-- [Lua](https://www.lua.org) by Lua.org, PUC-Rio ([MIT](LICENSE-Lua)).
+**Main developers** · [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234)
+
+### Original project and contributors
+
+- [rooootdev](https://github.com/rooootdev) and the [original LARA contributors](https://github.com/rooootdev/lara/graphs/contributors) built the foundation for Astral.
+- [Revealer-team](https://github.com/Revealer-team) developed Terminus.
+- **opa334** contributed the original proof of concept, ChOma, and XPF.
+- **AppInstaller iOS** helped with offsets, and **AlfieCG** developed libgrabkernel2.
+- **0xjohnny** contributed the OTA update blocker and Terminus ANE backend.
+- **ecc521** contributed the slide resolver. **forcequit** contributed RemoteCall work and layout records.
+
+### Motion effects and libraries
+
+- [vishalvinjapuri](https://github.com/vishalvinjapuri) developed [ios-cylinder](https://github.com/vishalvinjapuri/ios-cylinder).
+- [Reed Weichler](https://github.com/rweichler) and [Ryan Nair](https://github.com/ryannair05) developed [Cylinder](https://github.com/rweichler/cylinder) and [Cylinder Reborn](https://github.com/ryannair05/Cylinder-Reborn).
+- Cylinder effect authors include Beta382, cylgom, gertab, JGTweaks, KnifeOfPi, Qaanol, r_idn, rweichler, supermamon, and ViktorX11.
+- [ossieandco](https://github.com/Ping-2o/lara-f2/pull/238) contributed the approach for matching Cylinder Live animations to scrolling.
+- [Lua](https://www.lua.org) is developed by Lua.org, PUC-Rio.
+
+## License
+
+Astral is distributed under the [GNU Affero General Public License v3](LICENSE). See the separate notices for [ios-cylinder](LICENSE_ios_cylinder_AGPL-3.0.txt), [Cylinder](LICENSE-Cylinder), [Lua](LICENSE-Lua), and [other bundled components](lara/licenses).
