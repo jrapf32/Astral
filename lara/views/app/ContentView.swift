@@ -13,6 +13,11 @@ struct ContentView: View {
     @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
     
+    @AppStorage("astral.home.device") private var deviceExpanded = true
+    @AppStorage("astral.home.storage") private var storageExpanded = false
+    @AppStorage("astral.home.shortcuts") private var shortcutsExpanded = true
+    @State private var dashboardNotice: AstralDashboardNotice?
+
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
     @State private var showDSCheckmark: Bool = false
@@ -24,24 +29,38 @@ struct ContentView: View {
                     NavigationLink {
                         DeviceInformationView()
                     } label: {
-                        AstralDeviceSummary()
+                        AstralDeviceSummary(expanded: deviceExpanded) { text in
+                            dashboardNotice = AstralDashboardNotice(text: text)
+                        }
                     }
-                    .listRowBackground(
-                        AstralCardBackground()
-                    )
-                    AstralProgressDemo()
+                    .listRowBackground(AstralCardBackground())
+                } header: {
+                    AstralDashboardHeader(title: "Device", expanded: $deviceExpanded)
                 }
                 Section {
-                    NavigationLink {
-                        AppearanceWorkbench()
-                    } label: {
-                        AstralRow("Astral Studio", "wand.and.stars", detail: "Preview a Home Screen layout")
+                    if storageExpanded {
+                        AstralStorageBreakdown()
+                        NavigationLink("Storage details") { LaraStorageView() }
                     }
-                    NavigationLink {
-                        AstralLibrary()
-                    } label: {
-                        AstralRow("Saved Layouts", "square.stack.fill", detail: "Browse your presets")
+                } header: {
+                    AstralDashboardHeader(title: "Astral app data", expanded: $storageExpanded)
+                }
+                Section {
+                    if shortcutsExpanded {
+                        NavigationLink {
+                            AppearanceWorkbench()
+                        } label: {
+                            AstralRow("Astral Studio", "wand.and.stars", detail: "Preview a Home Screen layout")
+                        }
+                        NavigationLink {
+                            AstralLibrary()
+                        } label: {
+                            AstralRow("Saved Layouts", "square.stack.fill", detail: "Browse your presets")
+                        }
+                        AstralProgressDemo()
                     }
+                } header: {
+                    AstralDashboardHeader(title: "Shortcuts", expanded: $shortcutsExpanded)
                 }
                 AlertsSection
                 KRWSection
@@ -54,6 +73,17 @@ struct ContentView: View {
             }
             .astralSurface()
             .navigationTitle("Astral")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let notice = dashboardNotice {
+                    AstralDashboardBanner(text: notice.text) { dashboardNotice = nil }
+                        .id(notice.id)
+                        .task {
+                            do { try await Task.sleep(nanoseconds: 4_000_000_000) }
+                            catch { return }
+                            if dashboardNotice?.id == notice.id { dashboardNotice = nil }
+                        }
+                }
+            }
             .toolbar {
                 if selectedlogsdisplaymode == .toolbar {
                     Button(action: {
@@ -477,5 +507,63 @@ private struct AstralCardBackground: View {
         LinearGradient(colors: [color.opacity(0.50), color.opacity(0.14), .clear],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
             .background(Color.black)
+    }
+}
+
+private struct AstralDashboardNotice: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+private struct AstralDashboardBanner: View {
+    @AppStorage("astral.accent") private var accent = "Violet"
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bolt.circle.fill")
+                .foregroundStyle(AstralPalette.color(accent))
+                .accessibilityHidden(true)
+            Text(text).font(.subheadline.weight(.medium))
+            Spacer(minLength: 0)
+            Button(action: dismiss) {
+                Image(systemName: "xmark").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Dismiss notification")
+        }
+        .padding(.leading, 14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16).stroke(AstralPalette.color(accent).opacity(0.45))
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 4)
+    }
+}
+
+private struct AstralDashboardHeader: View {
+    let title: String
+    @Binding var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
+        } label: {
+            HStack {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .rotationEffect(.degrees(expanded ? 0 : -90))
+                    .accessibilityHidden(true)
+            }
+            .textCase(nil)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(expanded ? "Expanded" : "Collapsed"))
     }
 }

@@ -101,3 +101,65 @@ private struct StorageRow: Identifiable, Sendable {
         return result
     }
 }
+
+struct AstralStorageBreakdown: View {
+    @State private var rows: [StorageRow] = []
+    @AppStorage("astral.accent") private var accent = "Violet"
+
+    private var total: Int64 { rows.reduce(Int64(0)) { $0 + $1.bytes } }
+
+    private func color(_ row: StorageRow) -> Color {
+        switch row.name {
+        case "Session log": return .pink
+        case "Caches": return .orange
+        case "Other documents": return .blue
+        case "Library": return .mint
+        default: return .purple
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if rows.isEmpty {
+                ProgressView("Counting app data…")
+            } else {
+                Text(ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                     + (rows.contains(where: { $0.partial }) ? "+" : ""))
+                    .font(.title2.bold().monospacedDigit())
+                if total > 0 {
+                    GeometryReader { proxy in
+                        HStack(spacing: 0) {
+                            ForEach(rows) { row in
+                                Rectangle().fill(color(row))
+                                    .frame(width: max(0, proxy.size.width) * CGFloat(row.bytes) / CGFloat(total))
+                            }
+                        }
+                        .clipShape(Capsule())
+                    }
+                    .frame(height: 9)
+                    .accessibilityHidden(true)
+                }
+                ForEach(rows) { row in
+                    HStack(spacing: 8) {
+                        Circle().fill(color(row)).frame(width: 9, height: 9)
+                        LabeledContent(row.name, value: row.formatted)
+                    }
+                }
+                Text("Estimated space used by Astral’s files. A + indicates a partial count.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline.monospacedDigit())
+        .padding(.vertical, 8)
+        .tint(AstralPalette.color(accent))
+        .task {
+            let job = Task.detached(priority: .utility) { StorageRow.scan() }
+            let snapshot = await withTaskCancellationHandler {
+                await job.value
+            } onCancel: {
+                job.cancel()
+            }
+            if !Task.isCancelled { rows = snapshot }
+        }
+    }
+}
