@@ -165,15 +165,12 @@ static int cyl_scale(lua_State *L)
     return 0;
 }
 
-// Cylinder's idea of a transformed view's size: its frame without the scale.
+// Cylinder's width/height are the view's own size, not its transformed frame.
+// Effects never change it, so every script in a combination measures the same
+// page and icons even after earlier scripts have rotated or scaled them.
 static CGSize cyl_size(CylEntry *entry)
 {
-    CATransform3D t = entry->layer.transform;
-    CGSize bounds = entry->layer.bounds.size;
-    bool flat = !t.m12 && !t.m13 && !t.m14 && !t.m21 && !t.m23 && !t.m24 && !t.m31 && !t.m32 && !t.m34 && t.m44 == 1;
-    if (flat) return CGSizeMake(copysign(bounds.width, t.m11), copysign(bounds.height, t.m22));
-    CGSize frame = entry->layer.frame.size;
-    return CGSizeMake(frame.width / t.m11, frame.height / t.m22);
+    return entry->layer.bounds.size;
 }
 
 static int cyl_center(lua_State *L)
