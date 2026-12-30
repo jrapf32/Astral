@@ -30,6 +30,7 @@ struct ContentView: View {
                         LinearGradient(colors: [Color(red: 0.26, green: 0.15, blue: 0.52), Color(red: 0.065, green: 0.048, blue: 0.16), .black],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                     )
+                    AstralProgressDemo()
                 }
                 Section {
                     NavigationLink {
@@ -340,4 +341,130 @@ struct ContentView: View {
 #Preview {
     ContentView()
         .environmentObject(laramgr())
+}
+
+// Visual sample only. The animation belongs to this row and stops when it closes.
+private struct AstralProgressDemo: View {
+    @State private var expanded = false
+    @State private var percent = 0
+    @State private var failed = false
+    @State private var replayID = UUID()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                expanded.toggle()
+                restart()
+            } label: {
+                HStack {
+                    Label("Progress demo", systemImage: "play.circle")
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.bold())
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(Text(expanded ? "Expanded" : "Collapsed"))
+
+            if expanded {
+                AstralProgress(percent: percent, failed: failed)
+                HStack {
+                    Button("Replay") { restart() }
+                    Button("Preview failure") {
+                        failed = true
+                        if percent == 100 { percent = 60 }
+                    }
+                    .disabled(failed)
+                }
+                .font(.subheadline)
+                .buttonStyle(.bordered)
+                Text("Simulated progress only")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+            }
+        }
+        .task(id: replayID) {
+            guard expanded, !failed, percent < 100 else { return }
+            let id = replayID
+            while percent < 100 {
+                do { try await Task.sleep(nanoseconds: 65_000_000) }
+                catch { return }
+                guard !Task.isCancelled, expanded, !failed, id == replayID else { return }
+                percent += 1
+            }
+        }
+    }
+
+    private func restart() {
+        percent = 0
+        failed = false
+        replayID = UUID()
+    }
+}
+
+private struct AstralProgress: View {
+    let percent: Int
+    var failed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shake = false
+
+    private var value: Int { min(100, max(0, percent)) }
+    private var complete: Bool { !failed && value == 100 }
+    private var lavender: Color { Color(red: 0.72, green: 0.61, blue: 1) }
+    private var color: Color { failed ? .red : complete ? .green : lavender }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                if failed {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                } else if complete {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                } else if reduceMotion {
+                    Image(systemName: "hourglass").foregroundStyle(lavender)
+                } else {
+                    ProgressView().progressViewStyle(.circular).tint(lavender)
+                }
+            }
+            .font(.title3)
+            .frame(width: 24, height: 24)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: complete)
+
+            GeometryReader { proxy in
+                let width = proxy.size.width * CGFloat(value) / 100
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule().fill(color).frame(width: max(0, width))
+                    if !failed && !complete && value > 0 {
+                        Circle().fill(lavender)
+                            .shadow(color: lavender, radius: 4)
+                            .offset(x: max(0, width - 4))
+                    }
+                }
+                .animation(reduceMotion ? nil : .linear(duration: 0.08), value: value)
+            }
+            .frame(height: 4)
+
+            Text("\(value)%")
+                .font(.subheadline.monospacedDigit().weight(.medium))
+                .foregroundStyle(failed || complete ? color : Color.white)
+                .fixedSize()
+                .frame(minWidth: 48, alignment: .trailing)
+        }
+        .padding(16)
+        .background(Color(white: 0.115), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .offset(x: shake ? 3 : 0)
+        .onChange(of: failed) { error in
+            guard error && !reduceMotion else { return }
+            withAnimation(.linear(duration: 0.055).repeatCount(5, autoreverses: true)) { shake = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { shake = false }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(failed ? "Demo failed" : complete ? "Demo complete" : "Demo progress"))
+        .accessibilityValue(Text("\(value) percent"))
+    }
 }
