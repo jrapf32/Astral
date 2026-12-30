@@ -8,3 +8,4 @@
 bool lara_snow(bool enabled, double flakes, double speed, uint32_t rgb);
 bool lara_icon_bounce(bool enabled, double lift);
 bool lara_cylinder(bool enabled, double rotation, bool reverse);
+bool lara_ink(bool enabled, bool grayscale, uint32_t rgb);

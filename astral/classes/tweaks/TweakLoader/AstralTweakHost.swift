@@ -5,6 +5,7 @@ enum LaraEffect: Equatable, Sendable {
     case customIcons(IconTheme, enabled: Bool)
     case gravity(Gravity?)
     case snow(Snow?), iconBounce(Double?), cylinder(Cylinder?)
+    case ink(Ink?)
     case milkyway(Bool)
 
     struct Snow: Equatable, Sendable, Codable {
@@ -21,6 +22,11 @@ enum LaraEffect: Equatable, Sendable {
     struct Gravity: Equatable, Sendable {
         let magnitude: Double
         let angle: Double
+    }
+
+    struct Ink: Equatable, Sendable, Codable {
+        let grayscale: Bool
+        let rgb: UInt32
     }
 }
 
@@ -71,6 +77,7 @@ final class LaraTweakHost: TweakHost {
         var snow: LaraEffect.Snow?
         var lift: Double?
         var cylinder: LaraEffect.Cylinder?
+        var ink: LaraEffect.Ink?
         var milkyway: Bool?
 
         init() {}
@@ -85,6 +92,11 @@ final class LaraTweakHost: TweakHost {
             if settings[.bounce] == "true" { lift = snapshot.number(.lift, default: 17) }
             if let rotation = settings[.rotation].flatMap(Double.init) {
                 cylinder = .init(rotation: rotation, reverse: settings[.reverse] == "true")
+            }
+            if settings[.grayscale] != nil || settings[.accent] != nil {
+                let color = settings[.accent] ?? "#4262DB"
+                ink = .init(grayscale: settings[.grayscale] != "false",
+                            rgb: UInt32(color.dropFirst(), radix: 16) ?? 0x4262DB)
             }
             if settings[.milkyway] == "true" { milkyway = true }
         }
@@ -143,7 +155,7 @@ final class LaraTweakHost: TweakHost {
         self.runner = runner
         // Reopening offline must not silently drop a pending stop.
         pendingCleanup = Set((defaults.stringArray(forKey: Self.recoveryKey) ?? [])
-            .compactMap(Setting.init(rawValue:))).intersection([.flakes, .bounce, .rotation, .milkyway])
+            .compactMap(Setting.init(rawValue:))).intersection([.flakes, .bounce, .rotation, .milkyway, .grayscale])
         needsRecovery = !pendingCleanup.isEmpty
         if let data = defaults.data(forKey: Self.pluginsKey),
            let saved = try? PropertyListDecoder().decode(Plugins.self, from: data) {
@@ -262,6 +274,10 @@ final class LaraTweakHost: TweakHost {
         if cylinderWillApply {
             steps.append(Step(key: nil, apply: .cylinder(nextPlugins.cylinder), undo: .cylinder(plugins.cylinder)))
         }
+        if pendingCleanup.contains(.grayscale) || plugins.ink != nextPlugins.ink ||
+            (refreshIcons && nextPlugins.ink != nil) {
+            steps.append(Step(key: nil, apply: .ink(nextPlugins.ink), undo: .ink(plugins.ink)))
+        }
         // Cylinder must run before Gravity so its icon-list layout is stable
         // before Gravity captures page snapshots. Re-run Gravity whenever
         // Cylinder is installed, and LaraSpringBoard rebinds Cylinder's
@@ -328,6 +344,7 @@ final class LaraTweakHost: TweakHost {
                     case .snow: cleanup.insert(.flakes)
                     case .iconBounce: cleanup.insert(.bounce)
                     case .cylinder: cleanup.insert(.rotation)
+                    case .ink: cleanup.insert(.grayscale)
                     case .milkyway: cleanup.insert(.milkyway)
                     default: break
                     }

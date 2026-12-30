@@ -165,12 +165,17 @@ static char g_splitBundleA[192] = {0};
 static char g_splitBundleB[192] = {0};
 static char g_splitSceneA[256] = {0};
 static char g_splitSceneB[256] = {0};
+static uint64_t g_splitCardWindow = 0;
 static uint64_t g_splitCardView = 0;
 static uint64_t g_splitCardTap = 0;
 static bool g_switcherHidWindows = false;
 static bool g_switcherRestorePending = false;
 static double g_switcherRestoreAt = 0;
 static bool g_splitBackgrounded = false;
+static double g_lastSplitRotationCheck = 0;
+static double g_lastSplitScreenW = 0;
+static double g_lastSplitScreenH = 0;
+static bool g_lastSplitLandscape = false;
 static bool g_splitPickActive = false;
 static uint64_t g_splitPickOverlay = 0;
 static uint64_t g_splitPickGesture = 0;
@@ -1303,6 +1308,31 @@ static bool mw_scale_mode_for_bundle(const char *bundleID)
     }
 }
 
+static bool mw_class_name_contains(uint64_t obj, const char *needle)
+{
+    if (!r_is_objc_ptr(obj) || !needle || !needle[0]) return false;
+    uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0);
+    if (!r_is_objc_ptr(cls)) return false;
+    uint64_t name = r_dlsym_call(R_TIMEOUT, "class_getName", cls, 0, 0, 0, 0, 0, 0, 0);
+    if (!name) return false;
+    uint64_t heap = r_dlsym_call(R_TIMEOUT, "strdup", name, 0, 0, 0, 0, 0, 0, 0);
+    if (!heap) return false;
+    char buf[192] = {0};
+    bool ok = ch_remote_read(heap, buf, sizeof(buf) - 1);
+    r_free(heap);
+    return ok && strstr(buf, needle) != NULL;
+}
+
+static bool mw_is_our_window(uint64_t window)
+{
+    if (!window) return false;
+    if (window == g_splitCardWindow) return true;
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        if (g_windows[i].used && g_windows[i].window == window) return true;
+    }
+    return false;
+}
+
 static uint64_t mw_switcher_view_if_visible(void)
 {
     uint64_t cls = r_class("SBMainSwitcherViewController");
@@ -1318,6 +1348,44 @@ static uint64_t mw_switcher_view_if_visible(void)
     mw_release(window);
     if (hidden) { mw_release(view); return 0; }
     return view; // +1
+}
+
+// iPadOS 26/27 Expose can live in a visible switcher window even while the
+// traditional switcher controller's view is hidden. Find that window's view so
+// the split card and drag-to-split work in the open-apps grid too.
+static uint64_t mw_expose_view_if_visible(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return 0;
+    uint64_t windows = mw_msg_retained(app, "windows");
+    if (!windows) return 0;
+    uint64_t found = 0;
+    int n = mw_collection_count(windows);
+    if (n > 64) n = 64;
+    for (int i = 0; i < n && !found; i++) {
+        uint64_t w = mw_array_object(windows, i);
+        if (!r_is_objc_ptr(w) || mw_is_our_window(w)) continue;
+        if (mw_msg_bool(w, "isHidden")) continue;
+        bool looksLikeSwitcher = mw_class_name_contains(w, "Switcher") ||
+                                 mw_class_name_contains(w, "Expos") ||
+                                 mw_class_name_contains(w, "Fluid");
+        uint64_t rvc = r_is_objc_ptr(w) ? mw_msg_object(w, "rootViewController") : 0;
+        if (!looksLikeSwitcher && r_is_objc_ptr(rvc)) {
+            looksLikeSwitcher = mw_class_name_contains(rvc, "Switcher") ||
+                                mw_class_name_contains(rvc, "Expos") ||
+                                mw_class_name_contains(rvc, "Fluid");
+        }
+        if (!looksLikeSwitcher) continue;
+        uint64_t v = r_is_objc_ptr(rvc) ? mw_msg_retained(rvc, "view") : 0;
+        if (!v || mw_msg_bool(v, "isHidden")) {
+            if (v) mw_release(v);
+            v = mw_retain(w);
+        }
+        if (r_is_objc_ptr(v)) found = v;
+    }
+    mw_release(windows);
+    return found; // +1
 }
 
 static void mw_dismiss_switcher(void)
@@ -1727,29 +1795,42 @@ static void mw_switcher_clear_split_card(void)
         mw_release(g_splitCardView);
     }
     if (r_is_objc_ptr(g_splitCardTap)) mw_release(g_splitCardTap);
+    if (r_is_objc_ptr(g_splitCardWindow)) {
+        mw_set_bool(g_splitCardWindow, "setHidden:", true);
+        mw_release(g_splitCardWindow);
+    }
+    g_splitCardWindow = 0;
+    g_splitCardWindow = 0;
     g_splitCardView = 0;
     g_splitCardTap = 0;
 }
 
 static void mw_switcher_show_split_card(uint64_t switcherView)
 {
-    if (!g_splitActive || !r_is_objc_ptr(switcherView) || r_is_objc_ptr(g_splitCardView)) return;
-    MWCGRect bounds = {0, 0, 756, 1158};
-    if (!mw_get_rect(switcherView, "bounds", &bounds) || bounds.w < 10 || bounds.h < 10)
-        bounds = mw_screen_rect();
-    double W = bounds.w, H = bounds.h;
+    (void)switcherView;
+    if (!g_splitActive || r_is_objc_ptr(g_splitCardWindow)) return;
+    MWCGRect screen = mw_screen_rect();
+    double W = screen.w, H = screen.h;
     double cardW = fmin(W * 0.52, 560.0);
     double cardH = fmin(H * 0.56, 720.0);
     if (cardW < 260.0) cardW = 260.0;
     if (cardH < 340.0) cardH = 340.0;
-    double cx = (W - cardW) / 2.0;
-    double cy = fmax(48.0, (H - cardH) / 2.0 - 24.0);
-    uint64_t card = mw_new_view_frame("UIView", (MWCGRect){cx, cy, cardW, cardH});
-    if (!card) return;
+    double cx = screen.x + (W - cardW) / 2.0;
+    double cy = screen.y + fmax(48.0, (H - cardH) / 2.0 - 24.0);
+    uint64_t window = mw_new_window((MWCGRect){cx, cy, cardW, cardH});
+    if (!window) return;
+    mw_set_bool(window, "setHidden:", true);
+    uint64_t clear = mw_new_color((MWColor){0.0, 0.0, 0.0, 0.0});
+    if (clear) { mw_set_object(window, "setBackgroundColor:", clear); mw_release(clear); }
+    mw_set_double(window, "setWindowLevel:", 2001.0);
+    mw_set_bool(window, "setClipsToBounds:", false);
+    mw_set_bool(window, "setUserInteractionEnabled:", true);
+    uint64_t card = mw_new_view_frame("UIView", (MWCGRect){0, 0, cardW, cardH});
+    if (!card) { mw_release(window); return; }
     uint64_t bg = mw_new_color((MWColor){0.08, 0.085, 0.11, 0.94});
     uint64_t border = mw_new_color((MWColor){1.0, 1.0, 1.0, 0.20});
     if (bg) { mw_set_object(card, "setBackgroundColor:", bg); mw_release(bg); }
-    mw_set_bool(card, "setClipsToBounds:", false);
+    mw_set_bool(card, "setClipsToBounds:", true);
     mw_set_bool(card, "setUserInteractionEnabled:", true);
     uint64_t layer = mw_msg_object(card, "layer");
     if (layer) {
@@ -1794,8 +1875,10 @@ static void mw_switcher_show_split_card(uint64_t switcherView)
             g_splitCardTap = tap;
         }
     }
-    r_msg2_main(switcherView, "addSubview:", card, 0, 0, 0);
-    g_splitCardView = card; // +1 kept until cleared
+    r_msg2_main(window, "addSubview:", card, 0, 0, 0);
+    mw_set_bool(window, "setHidden:", false);
+    g_splitCardWindow = window;
+    g_splitCardView = card;
 }
 
 static void mw_set_all_windows_hidden_for_switcher(bool hidden)
@@ -2236,6 +2319,7 @@ static void mw_layout_window_geometry(MWWindow *win)
     if (win->h < (splitPane ? 40.0 : titleH)) win->h = splitPane ? 40.0 : titleH;
 
     mw_set_rect(win->window, "setFrame:", (MWCGRect){win->x, win->y, win->w, win->h});
+    if (win->windowPan) mw_set_bool(win->windowPan, "setEnabled:", !splitPane);
     if (win->titleBar) {
         mw_set_bool(win->titleBar, "setHidden:", splitPane);
         mw_set_rect(win->titleBar, "setFrame:", (MWCGRect){0, 0, win->w, titleH});
@@ -2921,6 +3005,10 @@ static void mw_local_forget(void)
     g_switcherHidWindows = false;
     g_switcherRestorePending = false;
     g_splitBackgrounded = false;
+    g_lastSplitRotationCheck = 0;
+    g_lastSplitScreenW = 0;
+    g_lastSplitScreenH = 0;
+    g_lastSplitLandscape = false;
     g_splitPickActive = false;
     g_splitPickOverlay = 0;
     g_splitPickGesture = 0;
@@ -3006,6 +3094,12 @@ static void mw_apply_window_placement(MWWindow *win, int mode)
     if (!win || !win->used) return;
     win->placement = mode;
     if (mode == MWWindowModeFloating) return;
+    if (mode == MWWindowModeSplitTop || mode == MWWindowModeSplitBottom ||
+        mode == MWWindowModeSplitLeft || mode == MWWindowModeSplitRight) {
+        // Split panes are real window resizes: let each app lay out to its
+        // half-screen scene frame instead of scaling its full-screen layer.
+        win->scaleMode = true;
+    }
     MWCGRect screen = mw_screen_rect();
     double gap = 0.0;
     if (mode == MWWindowModeSplitTop || mode == MWWindowModeSplitBottom) {
@@ -3121,7 +3215,12 @@ static bool mw_create_window(const char *bundleID, const char *sceneID,
     win->orientation = 1;
     win->open = true;
     win->placement = mode == MWWindowModeSplitAuto ? MWWindowModeSplitTop : mode;
-    win->scaleMode = scaleOverride >= 0 ? (scaleOverride != 0) : mw_scale_mode_for_bundle(bundleID);
+    bool splitPlacement = win->placement == MWWindowModeSplitTop ||
+                          win->placement == MWWindowModeSplitBottom ||
+                          win->placement == MWWindowModeSplitLeft ||
+                          win->placement == MWWindowModeSplitRight;
+    win->scaleMode = splitPlacement ? true :
+        (scaleOverride >= 0 ? (scaleOverride != 0) : mw_scale_mode_for_bundle(bundleID));
     win->requestedOrientation = (orientation >= 1 && orientation <= 4) ? orientation : 0;
     win->titleH = theme.titleBarHeight;
     win->theme_closeFrame = theme.closeFrame;
@@ -3571,6 +3670,17 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
 static void mw_handle_window_pan(MWWindow *win)
 {
     if (!win || !win->used || !r_is_objc_ptr(win->windowPan)) return;
+    if (win->placement == MWWindowModeSplitTop ||
+        win->placement == MWWindowModeSplitBottom ||
+        win->placement == MWWindowModeSplitLeft ||
+        win->placement == MWWindowModeSplitRight) {
+        if (win->dragActive) {
+            win->dragActive = false;
+            win->dragMode = 0;
+            win->dragDir = 0;
+        }
+        return;
+    }
     uint64_t gesture = win->windowPan;
     int64_t state = (int64_t)r_msg2_main(gesture, "state", 0, 0, 0, 0);
     bool active = (state == 1 || state == 2);
@@ -3757,11 +3867,63 @@ static void mw_tick_window(MWWindow *win, double now)
     }
 }
 
+static void mw_tick_split_rotation(double now)
+{
+    if (now - g_lastSplitRotationCheck < 0.2) return;
+    g_lastSplitRotationCheck = now;
+    MWCGRect screen = mw_screen_rect();
+    bool landscape = mw_device_is_landscape();
+    bool changed = fabs(screen.w - g_lastSplitScreenW) > 1.0 ||
+                   fabs(screen.h - g_lastSplitScreenH) > 1.0 ||
+                   landscape != g_lastSplitLandscape;
+    g_lastSplitScreenW = screen.w;
+    g_lastSplitScreenH = screen.h;
+    g_lastSplitLandscape = landscape;
+    if (!changed || !g_splitActive) return;
+    bool flipAxis = g_splitLandscape != landscape;
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        MWWindow *win = &g_windows[i];
+        if (!win->used) continue;
+        int p = win->placement;
+        if (p != MWWindowModeSplitTop && p != MWWindowModeSplitBottom &&
+            p != MWWindowModeSplitLeft && p != MWWindowModeSplitRight) continue;
+        if (flipAxis) {
+            if (p == MWWindowModeSplitTop) p = MWWindowModeSplitLeft;
+            else if (p == MWWindowModeSplitBottom) p = MWWindowModeSplitRight;
+            else if (p == MWWindowModeSplitLeft) p = MWWindowModeSplitTop;
+            else if (p == MWWindowModeSplitRight) p = MWWindowModeSplitBottom;
+            win->placement = p;
+        }
+        if (p == MWWindowModeSplitTop || p == MWWindowModeSplitBottom) {
+            double h = screen.h / 2.0;
+            win->x = screen.x;
+            win->w = screen.w;
+            win->h = h;
+            win->y = (p == MWWindowModeSplitBottom) ? screen.y + screen.h - h : screen.y;
+        } else {
+            double w = screen.w / 2.0;
+            win->y = screen.y;
+            win->h = screen.h;
+            win->w = w;
+            win->x = (p == MWWindowModeSplitRight) ? screen.x + screen.w - w : screen.x;
+        }
+        win->zoomed = false;
+        win->open = true;
+        win->scaleMode = true;
+        win->sceneOrientationSent = 0;
+        mw_layout_window_geometry(win);
+        mw_update_layers(win, false);
+    }
+    mw_update_split_group();
+    mw_log("split reflow landscape=%d flip=%d screen=%.0fx%.0f", landscape, flipAxis, screen.w, screen.h);
+}
+
 static void mw_tick_switcher(double now)
 {
     if (now - g_lastSwitcherCheck < 0.08) return;
     g_lastSwitcherCheck = now;
     uint64_t view = mw_switcher_view_if_visible();
+    if (!view) view = mw_expose_view_if_visible();
     if (!view) {
         if (r_is_objc_ptr(g_splitCardView)) mw_switcher_clear_split_card();
         if (g_switcherHidWindows) {
@@ -3964,6 +4126,7 @@ bool mw_tick(void)
     mw_process_pending(now);
     mw_shortcuts_scan(now);
     mw_tick_split_pick(now);
+    mw_tick_split_rotation(now);
     mw_tick_switcher(now);
     for (int i = 0; i < MW_MAX_WINDOWS; i++) {
         if (g_windows[i].used) mw_tick_window(&g_windows[i], now);

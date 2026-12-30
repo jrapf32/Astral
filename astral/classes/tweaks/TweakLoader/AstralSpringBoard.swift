@@ -68,6 +68,11 @@ struct LaraSpringBoard: LaraEffectRunner {
         case .cylinder(let config):
             name = "Cylinder"
             work = { _ in lara_cylinder(config != nil, config?.rotation ?? 0, config?.reverse ?? false) }
+        case .ink(let config):
+            name = "Ink"
+            work = { _ in
+                lara_ink(config != nil, config?.grayscale ?? false, config?.rgb ?? 0)
+            }
         case .milkyway(let enabled):
             name = "MilkyWay Reborn"
             if !enabled { LaraMilkyWayController.stopTicker() }
