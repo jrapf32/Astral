@@ -42,16 +42,21 @@ final class LaraSceneDelegate: NSObject, UIWindowSceneDelegate {
             do {
                 laramgr.shared.logmsg("(milkyway) shortcut open \(target)")
                 try await LaraMilkyWayController.openApp(target, manager: laramgr.shared)
-                if await LaraMilkyWayController.returnToHome(manager: laramgr.shared) {
-                    return
-                }
-                // Fall back to UIKit's private background selector if SpringBoard
-                // did not expose a home-button selector on this build.
-                for name in ["suspend", "_suspend"] {
-                    let suspend = NSSelectorFromString(name)
-                    if UIApplication.shared.responds(to: suspend) {
-                        UIApplication.shared.perform(suspend)
-                        break
+                // Background activation should leave Astral hidden; only send a
+                // Home press if Astral actually came to the foreground, so an
+                // already-visible Home Screen is not pushed back to page one.
+                if UIApplication.shared.applicationState != .background {
+                    if await LaraMilkyWayController.returnToHome(manager: laramgr.shared) {
+                        return
+                    }
+                    // Fall back to UIKit's private background selector if SpringBoard
+                    // did not expose a home-button selector on this build.
+                    for name in ["suspend", "_suspend"] {
+                        let suspend = NSSelectorFromString(name)
+                        if UIApplication.shared.responds(to: suspend) {
+                            UIApplication.shared.perform(suspend)
+                            break
+                        }
                     }
                 }
             } catch {

@@ -2631,6 +2631,20 @@ bool mw_return_to_home(void)
     uint64_t appCls = r_class("UIApplication");
     uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(app)) return false;
+
+    // Pressing Home while the Home Screen is already showing jumps to the
+    // first page. Skip the press when SpringBoard is already frontmost.
+    if (r_responds_main(app, "_accessibilityFrontMostApplication")) {
+        uint64_t front = mw_msg_object(app, "_accessibilityFrontMostApplication");
+        if (!r_is_objc_ptr(front)) return true;
+        char bundle[128] = {0};
+        uint64_t bid = mw_msg_object(front, "bundleIdentifier");
+        if (mw_read_string(bid, bundle, sizeof(bundle)) &&
+            strcmp(bundle, "com.apple.springboard") == 0) {
+            return true;
+        }
+    }
+
     static const char *sels[] = {
         "_simulateHomeButtonPress",
         "_simulateHomeButtonPressWithCompletion:",
