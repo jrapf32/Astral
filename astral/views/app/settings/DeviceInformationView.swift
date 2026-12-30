@@ -138,6 +138,7 @@ private enum AstralModel {
 }
 
 struct AstralDeviceSummary: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let expanded: Bool
     let notify: (String) -> Void
     @AppStorage("astral.accent") private var accent = "Violet"
@@ -154,15 +155,7 @@ struct AstralDeviceSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? 14 : 0) {
             HStack(spacing: 12) {
-                Image("AppIconPreview")
-                    .resizable()
-                    .frame(width: 46, height: 46)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    }
-                    .accessibilityHidden(true)
+                AstralStarGlow(color: tint, animated: phase == .active && !reduceMotion)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AstralModel.name(machine))
                         .font(.headline)
@@ -172,7 +165,7 @@ struct AstralDeviceSummary: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                if let storage {
+                if expanded, let storage {
                     Text("\(Int((storage.usedFraction * 100).rounded()))% used")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -205,7 +198,7 @@ struct AstralDeviceSummary: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 12)
         .onDisappear { stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
             if phase == .active && expanded { level = UIDevice.current.batteryLevel }
@@ -439,5 +432,23 @@ struct AstralPerformanceView: View {
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
         }
+    }
+}
+
+private struct AstralStarGlow: View {
+    let color: Color
+    let animated: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated)) { context in
+            let wave = animated ? (sin(context.date.timeIntervalSinceReferenceDate * 1.5) + 1) / 2 : 0.35
+            Image("AppIconPreview")
+                .resizable()
+                .frame(width: 54, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: color.opacity(0.28 + wave * 0.42), radius: CGFloat(5 + wave * 8))
+                .scaleEffect(CGFloat(1 + wave * 0.035))
+        }
+        .accessibilityHidden(true)
     }
 }

@@ -10,6 +10,9 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("astral.accent") private var homeAccent = "Violet"
+    private var homeTint: Color { AstralPalette.color(homeAccent) }
     @EnvironmentObject private var mgr: laramgr
     @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
@@ -35,6 +38,7 @@ struct ContentView: View {
                             dashboardNotice = AstralDashboardNotice(text: text)
                         }
                     }
+                    .listRowBackground(AstralCardBackground())
                 } header: {
                     VStack(spacing: 0) {
                         AstralUpdateHeader()
@@ -49,7 +53,7 @@ struct ContentView: View {
                         AstralPerformanceView()
                     }
                 } header: {
-                    AstralDashboardHeader(title: "Performance", expanded: $performanceExpanded)
+                    AstralDashboardHeader(title: "Live performance", expanded: $performanceExpanded)
                 }
 
                 Section {
@@ -81,7 +85,7 @@ struct ContentView: View {
                         }
                     }
                 } header: {
-                    AstralDashboardHeader(title: "Studio", expanded: $shortcutsExpanded)
+                    AstralDashboardHeader(title: "Shortcuts", expanded: $shortcutsExpanded)
                 }
 
                 ActionsSection
@@ -90,6 +94,12 @@ struct ContentView: View {
                 if selectedlogsdisplaymode == .content {
                     InlineLogSection(logger: globallogger)
                 }
+            }
+            .background {
+                LinearGradient(colors: [homeTint.opacity(scheme == .dark ? 0.21 : 0.12), .clear, .clear],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
             .astralSurface()
             .navigationTitle("Astral")
@@ -225,7 +235,11 @@ struct ContentView: View {
                               onInitialize: initialize,
                               onFetchKernelcache: fetchKernelcache)
         } header: {
-            AstralSectionHeader(title: "Exploit & RemoteCall")
+            HStack {
+                Image(systemName: "bolt.shield.fill").foregroundStyle(homeTint).accessibilityHidden(true)
+                Text("Exploit & RemoteCall").font(.headline)
+            }
+            .textCase(nil)
         }
     }
 
@@ -303,6 +317,8 @@ private struct ExploitStatusCard: View {
     let dlingkcache: Bool
     let onInitialize: () -> Void
     let onFetchKernelcache: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = true
     @State private var failureDismissed = false
     @State private var copiedLogs = false
     @State private var showInfo = false
@@ -341,12 +357,6 @@ private struct ExploitStatusCard: View {
         return .secondary
     }
 
-    private var exploitSymbol: String {
-        if exploitFailed { return "exclamationmark.triangle.fill" }
-        if exploitReady { return "checkmark.shield.fill" }
-        return "bolt.shield.fill"
-    }
-
     private var exploitDetail: String {
         if exploitFailed { return "Failed" }
         if exploitRunning {
@@ -355,7 +365,7 @@ private struct ExploitStatusCard: View {
         if exploitReady { return "Ready" }
         if mgr.dsready && !mgr.hasOffsets { return "Kernel ready · Fetch kernelcache" }
         if mgr.dsready { return "Kernel ready" }
-        return "Not initialized"
+        return "Idle"
     }
 
     private var exploitPercent: Int {
@@ -387,17 +397,11 @@ private struct ExploitStatusCard: View {
         return .secondary
     }
 
-    private var rcSymbol: String {
-        if rcFailed { return "exclamationmark.triangle.fill" }
-        if mgr.rcready { return "antenna.radiowaves.left.and.right" }
-        return "antenna.radiowaves.left.and.right.slash"
-    }
-
     private var rcDetail: String {
         if rcFailed { return "Initialization failed" }
         if rcRunning { return "Connecting…" }
         if mgr.rcready { return "Connected to SpringBoard" }
-        return "Not initialized"
+        return "Idle"
     }
 
     private var anyFailure: Bool { exploitFailed || rcFailed }
@@ -444,54 +448,73 @@ private struct ExploitStatusCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            statusRow(
-                symbol: exploitSymbol,
-                color: exploitColor,
-                title: "Exploit",
-                detail: exploitDetail,
-                detailColor: exploitFailed ? .red : .secondary,
-                action: { AnyView(exploitAction) }
-            )
-
-            if exploitRunning {
-                progressRow(percent: exploitPercent, indeterminate: exploitIndeterminate)
-            }
-
-            Divider()
-
-            statusRow(
-                symbol: rcSymbol,
-                color: rcColor,
-                title: "RemoteCall",
-                detail: rcDetail,
-                detailColor: rcFailed ? .red : .secondary,
-                action: {
-                    AnyView(
-                        HStack(spacing: 6) {
-                            Button {
-                                showInfo = true
-                            } label: {
-                                Image(systemName: "info.circle")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("RemoteCall information")
-                            rcAction
-                        }
-                    )
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack {
+                    Label("Exploit status", systemImage: anyFailure ? "exclamationmark.triangle.fill" : "bolt.shield.fill")
+                        .foregroundStyle(anyFailure ? Color.red : Color.primary)
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.bold())
+                        .accessibilityHidden(true)
                 }
-            )
-
-            if rcRunning {
-                progressRow(percent: nil, indeterminate: true)
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityValue(Text(expanded ? "Expanded" : "Collapsed"))
 
-            if anyFailure && !failureDismissed {
+            if expanded {
+                statusRow(
+                    color: exploitColor,
+                    title: "Exploit",
+                    detail: exploitDetail,
+                    detailColor: exploitFailed ? .red : .secondary,
+                    action: { AnyView(exploitAction) }
+                )
+
+                if exploitRunning {
+                    progressRow(percent: exploitPercent, indeterminate: exploitIndeterminate)
+                }
+
                 Divider()
-                failurePane
+
+                statusRow(
+                    color: rcColor,
+                    title: "RemoteCall",
+                    detail: rcDetail,
+                    detailColor: rcFailed ? .red : .secondary,
+                    action: {
+                        AnyView(
+                            HStack(spacing: 6) {
+                                Button {
+                                    showInfo = true
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.body)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 32, height: 32)
+                                        .background(Color.secondary.opacity(0.14), in: Circle())
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("RemoteCall information")
+                                rcAction
+                            }
+                        )
+                    }
+                )
+
+                if rcRunning {
+                    progressRow(percent: nil, indeterminate: true)
+                }
+
+                if anyFailure && !failureDismissed {
+                    Divider()
+                    failurePane
+                }
             }
         }
         .padding(.vertical, 4)
@@ -524,26 +547,30 @@ private struct ExploitStatusCard: View {
         }
     }
 
-    private func statusRow(symbol: String, color: Color, title: String, detail: String,
+    private func statusRow(color: Color, title: String, detail: String,
                            detailColor: Color, action: () -> AnyView) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 34, height: 34)
-                .background(color.opacity(0.14),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(detailColor == .secondary ? Color.secondary : detailColor)
-                    .lineLimit(1)
+        let name = Text(title).font(.subheadline.weight(.semibold))
+        let badge = HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
+            Text(detail).font(.caption.weight(.semibold)).foregroundStyle(detailColor)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.14), in: Capsule())
+        let controls = action()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                name
+                badge
+                Spacer(minLength: 4)
+                controls
             }
-            Spacer(minLength: 8)
-            action()
+            .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                name
+                badge
+                controls
+            }
         }
     }
 
@@ -565,7 +592,7 @@ private struct ExploitStatusCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(accentColor)
             .disabled(dlingkcache)
         } else if exploitRunning {
@@ -576,7 +603,7 @@ private struct ExploitStatusCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(accentColor)
             .disabled(true)
         } else {
@@ -584,7 +611,7 @@ private struct ExploitStatusCard: View {
                 onInitialize()
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(accentColor)
             .disabled(initializeDisabled)
         }
@@ -596,7 +623,7 @@ private struct ExploitStatusCard: View {
                 mgr.rcdestroy()
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(.red)
         } else if rcRunning {
             Button {} label: {
@@ -606,7 +633,7 @@ private struct ExploitStatusCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(accentColor)
             .disabled(true)
         } else {
@@ -614,7 +641,7 @@ private struct ExploitStatusCard: View {
                 initializeRemoteCall()
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(accentColor)
             .disabled(!mgr.dsready || isdebugged() || mgr.rcrunning || mgr.rcready)
         }
@@ -640,7 +667,6 @@ private struct ExploitStatusCard: View {
                     .frame(width: 36, alignment: .trailing)
             }
         }
-        .padding(.leading, 46)
     }
 
     private func initializeRemoteCall() {
@@ -688,7 +714,7 @@ private struct ExploitStatusCard: View {
                       systemImage: copiedLogs ? "checkmark" : "doc.on.doc")
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(.red)
         }
         .padding(12)
@@ -752,22 +778,29 @@ private struct AstralDashboardHeader: View {
         Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
         } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            HStack {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.tertiary)
                     .rotationEffect(.degrees(expanded ? 0 : -90))
                     .accessibilityHidden(true)
             }
             .textCase(nil)
-            .frame(minHeight: 32)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityValue(Text(expanded ? "Expanded" : "Collapsed"))
+    }
+}
+
+private struct AstralCardBackground: View {
+    @AppStorage("astral.accent") private var accent = "Violet"
+
+    var body: some View {
+        let color = AstralPalette.color(accent)
+        LinearGradient(colors: [color.opacity(0.50), color.opacity(0.14), .clear],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .background(Color(uiColor: .systemBackground))
     }
 }
