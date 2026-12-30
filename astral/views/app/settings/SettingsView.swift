@@ -51,6 +51,7 @@ struct SettingsView: View {
     
     @AppStorage("selectedMethod") private var selectedMethod: method = .hybrid
     @AppStorage("keepAlive") private var keepAlive: Bool = false
+    @AppStorage("autoReapplyAfterRespring") private var autoReapplyAfterRespring: Bool = true
     @AppStorage("stashKRW") private var stashKRW: Bool = false
     @AppStorage("keepSpringBoardRemoteCallAliveIOS16") private var keepSpringBoardRemoteCallAliveIOS16: Bool = false
     @AppStorage("kernelBackend") private var selectedKernelBackend: kernelbackend = .auto
@@ -239,7 +240,7 @@ struct SettingsView: View {
                     }
                 }
                 
-                Section(header: HeaderLabel(text: "App", icon: "gearshape"), footer: Text("If keep alive is enabled, the app will continue running even if it is minimized.")) {
+                Section(header: HeaderLabel(text: "App", icon: "gearshape"), footer: Text("If keep alive is enabled, the app will continue running even if it is minimized. Auto-Reapply keeps Astral alive with silent audio in the background, watches for SpringBoard to respawn after a respring, and reinitializes RemoteCall automatically. It disables itself if two resprings happen within 30 seconds.")) {
                     Toggle("Keep Alive", isOn: $keepAlive)
                         .onChange(of: keepAlive) { _ in
                             if keepAlive {
@@ -247,6 +248,10 @@ struct SettingsView: View {
                             } else {
                                 if kaenabled { toggleka() }
                             }
+                        }
+                    Toggle("Auto-Reapply After Respring", isOn: $autoReapplyAfterRespring)
+                        .onChange(of: autoReapplyAfterRespring) { _ in
+                            mgr.autoReapplySettingChanged()
                         }
                     NavigationLink {
                         HapticSettingsView()

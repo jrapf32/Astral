@@ -44,6 +44,18 @@ if ! command -v ldid >/dev/null 2>&1; then
   echo "ERROR: ldid not installed. Install with: brew install ldid" >&2
   exit 1
 fi
+if [ -f "$PWD/astral/phase0/LaraProbeDylib.c" ]; then
+  PHASE0_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+  PHASE0_APP="$PWD/build/Payload/astral.app"
+  xcrun --sdk iphoneos clang -target arm64e-apple-ios16.0 \
+    -isysroot "$PHASE0_SDK" -dynamiclib -O2 \
+    -install_name @rpath/LaraProbe.dylib \
+    "$PWD/astral/phase0/LaraProbeDylib.c" \
+    -o "$PHASE0_APP/LaraProbe.dylib"
+  cp "$PHASE0_APP/LaraProbe.dylib" "$PHASE0_APP/LaraProbePlain.dylib"
+  ldid -SConfig/astral.entitlements "$PHASE0_APP/LaraProbe.dylib"
+  ldid -S "$PHASE0_APP/LaraProbePlain.dylib"
+fi
 ldid -SConfig/astral.entitlements "$PWD/build/Payload/astral.app/astral"
 (cd "$PWD/build" && /usr/bin/zip -qry astral.ipa Payload)
 

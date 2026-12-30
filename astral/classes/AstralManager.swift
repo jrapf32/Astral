@@ -95,6 +95,14 @@ final class laramgr: ObservableObject {
     private var lifecycleTeardownInFlight = false
     private var autoReinitAfterBackground = false
     private var sceneIsActive = true
+    private var respringRecoveryQueue = DispatchQueue(label: "com.roooot.lara.respring-recovery")
+    private var respringRecoveryTimer: DispatchSourceTimer?
+    private var respringWatchPid: pid_t = 0
+    private var respringSawSpringBoardGone = false
+    private var respringRecoveryInFlight = false
+    private var respringRecoveryCount = 0
+    private var respringRecoveryLastTime: TimeInterval = 0
+    private var autoReapplyAudioStarted = false
     private var krwSuspended = false
     private var krwSuspendInFlight = false
     private var krwResumeInFlight = false
@@ -730,7 +738,7 @@ final class laramgr: ObservableObject {
     }
     
     #if !DISABLE_REMOTECALL
-    func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    func rcinit(process: String, migbypass: Bool = false, allowBackground: Bool = false, completion: ((Bool) -> Void)? = nil) {
         guard dsready, !rcready, !rcrunning, !lifecycleTeardownInFlight else {
             completion?(false)
             return
@@ -751,7 +759,8 @@ final class laramgr: ObservableObject {
                     completion?(false)
                     return
                 }
-                if self.lifecycleTeardownInFlight || !self.sceneIsActive ||
+                if self.lifecycleTeardownInFlight ||
+                    (!self.sceneIsActive && !allowBackground) ||
                     self.krwSuspended || self.krwSuspendInFlight {
                     self.rcrunning = false
                     laraDiskDiag.log("rcinit \(process) cancelled")
@@ -808,6 +817,7 @@ final class laramgr: ObservableObject {
                     self.rcrunning = false
                     self.rcready = true
                     self.autoReinitAfterBackground = false
+                    self.startRespringRecoveryMonitorIfNeeded()
                 } else {
                     let error = RemoteCall.lastInitError()
                     self.rcLastError = error
@@ -875,6 +885,8 @@ final class laramgr: ObservableObject {
             completion?()
             return
         }
+        stopRespringRecoveryMonitor()
+        stopAutoReapplyAudioIfNeeded()
         lifecycleTeardownInFlight = true
         ch_remote_begin_drain()
         rcready = false
@@ -1082,6 +1094,205 @@ final class laramgr: ObservableObject {
         performBackgroundSuspend(completion: done)
     }
 
+    private var autoReapplyAfterRespringEnabled: Bool {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "autoReapplyAfterRespring") == nil {
+            return true
+        }
+        return defaults.bool(forKey: "autoReapplyAfterRespring")
+    }
+
+    func autoReapplySettingChanged() {
+        if autoReapplyAfterRespringEnabled {
+            respringRecoveryCount = 0
+            respringRecoveryLastTime = 0
+            startRespringRecoveryMonitorIfNeeded()
+            if !sceneIsActive && dsready && !krwSuspended &&
+                (rcready || sbProc != nil) {
+                startAutoReapplyAudioIfNeeded()
+            }
+        } else {
+            stopRespringRecoveryMonitor()
+            stopAutoReapplyAudioIfNeeded()
+        }
+    }
+
+    private func startAutoReapplyAudioIfNeeded() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.startAutoReapplyAudioIfNeeded()
+            }
+            return
+        }
+        guard !autoReapplyAudioStarted else { return }
+        autoReapplyAudioStarted = true
+        startLiveAudioKeepAlive()
+        logmsg("(respring) background keepalive audio active")
+    }
+
+    private func stopAutoReapplyAudioIfNeeded() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.stopAutoReapplyAudioIfNeeded()
+            }
+            return
+        }
+        guard autoReapplyAudioStarted else { return }
+        autoReapplyAudioStarted = false
+        if !gravityKeepAliveActive && customTweakBackgroundActivityCount == 0 {
+            stopLiveAudioKeepAlive()
+        }
+    }
+
+    private func startRespringRecoveryMonitorIfNeeded() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.startRespringRecoveryMonitorIfNeeded()
+            }
+            return
+        }
+        guard autoReapplyAfterRespringEnabled, dsready, !krwSuspended,
+              !krwSuspendInFlight, let sb = sbProc, sb.pid > 0, !sb.isBroken else {
+            return
+        }
+        if respringRecoveryTimer != nil && respringWatchPid == sb.pid {
+            return
+        }
+        stopRespringRecoveryMonitor()
+        respringWatchPid = sb.pid
+        respringSawSpringBoardGone = false
+        let timer = DispatchSource.makeTimerSource(queue: respringRecoveryQueue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 0.5)
+        timer.setEventHandler { [weak self] in
+            self?.pollSpringBoardForRespring()
+        }
+        respringRecoveryTimer = timer
+        timer.resume()
+        logmsg("(respring) monitor armed for SpringBoard pid \(sb.pid)")
+    }
+
+    private func stopRespringRecoveryMonitor() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.stopRespringRecoveryMonitor()
+            }
+            return
+        }
+        respringRecoveryTimer?.cancel()
+        respringRecoveryTimer = nil
+        respringWatchPid = 0
+        respringSawSpringBoardGone = false
+    }
+
+    private func pollSpringBoardForRespring() {
+        let oldPid = respringWatchPid
+        guard oldPid > 0, !respringRecoveryInFlight,
+              autoReapplyAfterRespringEnabled, dsready,
+              !krwSuspended, !krwSuspendInFlight else {
+            return
+        }
+        errno = 0
+        let alive = kill(oldPid, 0) == 0 || errno == EPERM
+        if alive { return }
+        guard errno == ESRCH else { return }
+        if !respringSawSpringBoardGone {
+            respringSawSpringBoardGone = true
+            DispatchQueue.main.async { [weak self] in
+                self?.logmsg("(respring) old SpringBoard pid \(oldPid) exited; waiting for respawn")
+            }
+        }
+        let proc = "SpringBoard".withCString { proc_find_by_name($0) }
+        guard proc != 0 else { return }
+        let rawPid = ds_kread32(proc + UInt64(off_proc_p_pid))
+        let newPid = pid_t(bitPattern: rawPid)
+        guard newPid > 0, newPid != oldPid else { return }
+        if respringRecoveryInFlight { return }
+        respringRecoveryInFlight = true
+        DispatchQueue.main.async { [weak self] in
+            self?.handleDetectedSpringBoardRespawn(newPid: newPid)
+        }
+    }
+
+    private func handleDetectedSpringBoardRespawn(newPid: pid_t) {
+        guard autoReapplyAfterRespringEnabled, dsready,
+              !krwSuspended, !krwSuspendInFlight else {
+            respringRecoveryInFlight = false
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        if respringRecoveryLastTime > 0 &&
+            now - respringRecoveryLastTime < 30.0 {
+            respringRecoveryCount += 1
+        } else {
+            respringRecoveryCount = 1
+        }
+        respringRecoveryLastTime = now
+        if respringRecoveryCount >= 2 {
+            stopRespringRecoveryMonitor()
+            stopAutoReapplyAudioIfNeeded()
+            UserDefaults.standard.set(false, forKey: "autoReapplyAfterRespring")
+            logmsg("(respring) repeated resprings detected; auto-reapply disabled")
+            autoReinitAfterBackground = true
+            lifecycleTeardownInFlight = true
+            rcready = false
+            rcrunning = false
+            rcLastError = nil
+            let old = sbProc
+            sbProc = nil
+            ch_remote_begin_drain()
+            cleanupQueue.async { [weak self] in
+                ch_remote_wait_drain()
+                cy_clear_external_proc()
+                old?.destroy()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.lifecycleTeardownInFlight = false
+                    self.respringRecoveryInFlight = false
+                    if !self.sceneIsActive {
+                        self.performBackgroundSuspend(completion: nil)
+                    }
+                }
+            }
+            return
+        }
+
+        stopRespringRecoveryMonitor()
+        logmsg("(respring) SpringBoard respawned pid=\(newPid); reinitializing RemoteCall")
+        lifecycleTeardownInFlight = true
+        rcready = false
+        rcrunning = false
+        rcLastError = nil
+        let old = sbProc
+        sbProc = nil
+        ch_remote_begin_drain()
+        cleanupQueue.async { [weak self] in
+            ch_remote_wait_drain()
+            cy_clear_external_proc()
+            old?.destroy()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lifecycleTeardownInFlight = false
+                self.respringRecoveryInFlight = false
+                guard self.autoReapplyAfterRespringEnabled, self.dsready,
+                      !self.krwSuspended else {
+                    if !self.sceneIsActive {
+                        self.performBackgroundSuspend(completion: nil)
+                    }
+                    return
+                }
+                self.rcinit(process: "SpringBoard", migbypass: false,
+                            allowBackground: true) { success in
+                    if success {
+                        self.logmsg("(respring) RemoteCall ready after respring")
+                    } else {
+                        self.autoReinitAfterBackground = true
+                        self.logmsg("(respring) RemoteCall reinit failed: \(self.rcLastError ?? "unknown")")
+                    }
+                }
+            }
+        }
+    }
+
     func handleBackgrounded(completion: (() -> Void)? = nil) {
         sceneIsActive = false
         if gravityKeepAliveActive {
@@ -1126,6 +1337,14 @@ final class laramgr: ObservableObject {
             dsready && !krwSuspended && !krwSuspendInFlight {
             autoReinitAfterBackground = false
             startLiveAudioKeepAlive()
+            completion?()
+            return
+        }
+        if autoReapplyAfterRespringEnabled && hadRemote && dsready &&
+            !krwSuspended && !krwSuspendInFlight && !rcrunning {
+            autoReinitAfterBackground = false
+            startAutoReapplyAudioIfNeeded()
+            startRespringRecoveryMonitorIfNeeded()
             completion?()
             return
         }
@@ -1191,6 +1410,10 @@ final class laramgr: ObservableObject {
         if customTweakBackgroundActivityCount > 0 {
             autoReinitAfterBackground = false
             if !gravityKeepAliveActive { stopLiveAudioKeepAlive() }
+        }
+        if autoReapplyAudioStarted && !gravityKeepAliveActive &&
+            customTweakBackgroundActivityCount == 0 {
+            stopAutoReapplyAudioIfNeeded()
         }
         if lifecycleTeardownInFlight || krwSuspendInFlight {
             // Background cleanup completion will resume KRW and/or reinit.

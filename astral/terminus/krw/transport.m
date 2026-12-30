@@ -147,6 +147,39 @@ static BOOL KRWIsReadPostStoreReject(NSError *error) {
         [error.userInfo[@"_ANEErrorLoadStage"] unsignedIntValue] == 4;
 }
 
+static BOOL KRWIsCloneRequiredError(NSError *error) {
+    // iOS 27.2.x aned sometimes rejects a directly staged precompiled model at
+    // createProgramInstanceForModel with code 57 / EPERM even though the same
+    // carrier loads through the compiler-service clone directory (seen on A14
+    // H13 legacy geometry as well as A13 H12).
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    NSError *cursor = error;
+    while (cursor &&
+           ![seen containsObject:[NSValue valueWithNonretainedObject:cursor]]) {
+        [seen addObject:[NSValue valueWithNonretainedObject:cursor]];
+        if ([cursor.domain isEqualToString:@"com.apple.appleneuralengine"] &&
+            cursor.code == 57) {
+            return YES;
+        }
+        id next = cursor.userInfo[NSUnderlyingErrorKey];
+        cursor = [next isKindOfClass:NSError.class] ? next : nil;
+    }
+    return NO;
+}
+
+static NSString *KRWCloneArchitectureForSubtype(uint32_t subtype) {
+    switch (subtype) {
+        case 3: return @"h12";
+        case 4: return @"h13";
+        case 5: return @"h14";
+        case 6: return @"h15";
+        case 7: return @"h16";
+        case 9: return @"h17";
+        case 10: return @"h18";
+        default: return nil;
+    }
+}
+
 static void KRWRemoveHeldObject(NSMutableArray *objects, id object) {
     NSUInteger index = [objects indexOfObjectIdenticalTo:object];
     if (index != NSNotFound) [objects removeObjectAtIndex:index];
@@ -311,8 +344,10 @@ static BOOL KRWDirectLoadClonedModel(
     NSData *_cloneMLIR;
     NSData *_legacyCloneMLIR;
     unsigned int _qos;
+    uint32_t _hwxCPUSubtype;
     NSUInteger _sequence;
     BOOL _useCloneTransport;
+    BOOL _cloneFallbackTried;
     BOOL _cloneDialectResolved;
     BOOL _stopReadRetriesAfterObservedStore;
     BOOL _started;
@@ -366,6 +401,7 @@ static BOOL KRWDirectLoadClonedModel(
 
         _qos = ((unsigned int (*)(id, SEL))objc_msgSend)((id)qosClass,
                                                          qosSelector);
+        _hwxCPUSubtype = target->hwxCPUSubtype;
         _client = ((id (*)(id, SEL))objc_msgSend)((id)clientClass,
                                                   sharedSelector);
         if (!_client || _qos != 0x15U ||
@@ -384,6 +420,7 @@ static BOOL KRWDirectLoadClonedModel(
         _legacyCloneMLIR = _useCloneTransport ?
             KRWCloneMLIR(_cloneArchitecture, YES) : nil;
         _cloneDialectResolved = NO;
+        _cloneFallbackTried = NO;
         if (_useCloneTransport) {
             SEL modelWithConstants =
                 NSSelectorFromString(@"modelAtURL:key:mpsConstants:");
@@ -620,6 +657,42 @@ static BOOL KRWDirectLoadClonedModel(
                 lastFailure.length ? @": " : @"", lastFailure ?: @""]);
         return NO;
     }
+    return YES;
+}
+
+- (BOOL)enableCloneTransportWithArchitecture:(NSString *)architecture
+                                       error:(NSError **)error {
+    NSString *arch = [architecture lowercaseString];
+    if (arch.length != 3) {
+        if (error) *error = KRWTransportError(
+            29, @"invalid clone architecture");
+        return NO;
+    }
+    SEL modelWithConstants =
+        NSSelectorFromString(@"modelAtURL:key:mpsConstants:");
+    SEL compileSelector =
+        NSSelectorFromString(@"compileModel:options:qos:error:");
+    SEL connectionSelector = NSSelectorFromString(
+        @"connectionForLoadingModel:options:");
+    if (![(id)_modelClass respondsToSelector:modelWithConstants] ||
+        ![_client respondsToSelector:compileSelector] ||
+        ![_client respondsToSelector:connectionSelector]) {
+        if (error) *error = KRWTransportError(
+            20, @"ANE compiler-clone transport unavailable");
+        return NO;
+    }
+    NSData *mlir = KRWCloneMLIR(arch, NO);
+    NSData *legacy = KRWCloneMLIR(arch, YES);
+    if (!mlir || !legacy) {
+        if (error) *error = KRWTransportError(
+            20, @"failed to retarget clone compiler envelope");
+        return NO;
+    }
+    _cloneArchitecture = arch;
+    _cloneMLIR = mlir;
+    _legacyCloneMLIR = legacy;
+    _cloneDialectResolved = NO;
+    _useCloneTransport = YES;
     return YES;
 }
 
@@ -952,6 +1025,25 @@ static BOOL KRWDirectLoadClonedModel(
                     break;
                 }
                 usleep(KRWLoadRetryDelayUS);
+            }
+            if (!loaded && !caught && !_cloneFallbackTried &&
+                KRWIsCloneRequiredError(loadError)) {
+                NSString *architecture =
+                    KRWCloneArchitectureForSubtype(_hwxCPUSubtype);
+                NSError *cloneError = nil;
+                if (architecture &&
+                    [self enableCloneTransportWithArchitecture:architecture
+                                                         error:&cloneError]) {
+                    _cloneFallbackTried = YES;
+                    for (id object in @[url, model, options, data]) {
+                        KRWRemoveHeldObject(_heldObjects, object);
+                    }
+                    [[NSFileManager defaultManager] removeItemAtURL:url
+                                                               error:nil];
+                    return [self loadClonedModelData:data
+                                           operation:operation
+                                               error:error];
+                }
             }
             KRWModelLoadResult *result = [KRWModelLoadResult new];
             result.loaded = loaded;

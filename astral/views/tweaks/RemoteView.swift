@@ -21,6 +21,8 @@ struct RemoteView: View {
     @State private var customTimeoutMs: Int = 100
     @State private var customMigBypass: Bool = false
     @State private var customLastResult: String = ""
+    @State private var pocLastResult: String = ""
+    @State private var phase0LastResult: String = ""
     @State private var hsRows: Int = 6
     @State private var hsColumns: Int = 4
     @State private var freakyrunning: Bool = false
@@ -425,6 +427,79 @@ struct RemoteView: View {
             }
             .disabled(!mgr.rcready || running)
 
+            if weonadebugbuild_pjbweouttahereexclamationmark {
+                Section {
+                    Button {
+                        run("Backboardd RemoteCall PoC") {
+                            self.runBackboarddPoC()
+                        } onComplete: { msg in
+                            self.pocLastResult = msg
+                        }
+                    } label: {
+                        Text("Probe backboardd RemoteCall")
+                    }
+
+                    if !pocLastResult.isEmpty {
+                        Button("Clear displayed result") { pocLastResult = "" }
+                        Text(verbatim: pocLastResult)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } header: {
+                    Text("Debug PoC · backboardd")
+                } footer: {
+                    Text("Debug-only read-only probe: opens a temporary RemoteCall session to backboardd, calls getpid/getuid/geteuid/getppid, then destroys it and restores the SpringBoard session's shared-cache slide state.")
+                }
+                .disabled(!mgr.rcready || running)
+            }
+
+            if weonadebugbuild_pjbweouttahereexclamationmark {
+                Section {
+                    Button {
+                        run("Phase 0A · dlopen test dylib in SpringBoard") {
+                            self.runPhase0(mode: 0)
+                        } onComplete: { msg in
+                            self.phase0LastResult = msg
+                        }
+                    } label: {
+                        Text("Phase 0A · dlopen test dylib")
+                    }
+                    Button {
+                        run("Phase 0B · RWX mmap + execute in SpringBoard") {
+                            self.runPhase0(mode: 1)
+                        } onComplete: { msg in
+                            self.phase0LastResult = msg
+                        }
+                    } label: {
+                        Text("Phase 0B · RWX mmap + execute")
+                    }
+                    Button {
+                        run("Phase 0C · RW→RX mmap + execute in SpringBoard") {
+                            self.runPhase0(mode: 2)
+                        } onComplete: { msg in
+                            self.phase0LastResult = msg
+                        }
+                    } label: {
+                        Text("Phase 0C · RW→RX mmap + execute")
+                    }
+                    if !phase0LastResult.isEmpty {
+                        Button("Clear displayed result") { phase0LastResult = "" }
+                        Text(verbatim: phase0LastResult)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } header: {
+                    Text("Debug PoC · Phase 0 target code execution")
+                } footer: {
+                    Text("Debug-only feasibility probes in SpringBoard. 0A now tests only safe system/missing dlopen paths; loading a local ad-hoc dylib into SpringBoard caused EXC_GUARD and a respring on 24A5418b. 0B/0C execute a tiny arm64e function from newly mapped memory and may fail or respring.")
+                }
+                .disabled(!mgr.rcready || running)
+            }
+
             Section {
                 HStack(alignment: .top) {
                     AsyncImage(url: URL(string: "https://github.com/khanhduytran0.png")) { image in
@@ -548,6 +623,78 @@ struct RemoteView: View {
                 self.running = false
             }
         }
+    }
+
+    private func runBackboarddPoC() -> String {
+        guard mgr.dsready else {
+            return "backboardd-poc: kernel exploit not ready"
+        }
+        let RTLD_DEFAULT = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let getpidPtr = dlsym(RTLD_DEFAULT, "getpid"),
+              let getuidPtr = dlsym(RTLD_DEFAULT, "getuid"),
+              let geteuidPtr = dlsym(RTLD_DEFAULT, "geteuid"),
+              let getppidPtr = dlsym(RTLD_DEFAULT, "getppid") else {
+            return "backboardd-poc: local dlsym failed"
+        }
+
+        let springPidBefore = mgr.sbProc?.pid ?? 0
+        let springAliveBefore = mgr.sbProc?.isTargetAlive ?? false
+
+        var savedLocal: UInt32 = 0
+        var savedTarget: UInt32 = 0
+        var savedValid: Int32 = 0
+        rc_shared_slide_state_save(&savedLocal, &savedTarget, &savedValid)
+        defer {
+            rc_shared_slide_state_restore(savedLocal, savedTarget, savedValid)
+        }
+
+        guard let bb = RemoteCall(process: "backboardd", useMigFilterBypass: false) else {
+            let err = RemoteCall.lastInitError() ?? "unknown"
+            return "backboardd-poc: init failed: \(err)"
+        }
+        defer {
+            _ = bb.destroy()
+        }
+
+        var parts: [String] = []
+        parts.append("init=ok name=\(bb.processName ?? "?") pid=\(bb.pid) task=0x\(String(bb.taskAddr, radix: 16)) alive=\(bb.isTargetAlive)")
+
+        func call0(_ name: String, _ ptr: UnsafeMutableRawPointer) -> (UInt64, String) {
+            var argsCopy: [UInt64] = []
+            let fnName = name
+            let ret = fnName.withCString { (cName: UnsafePointer<CChar>) -> UInt64 in
+                UInt64(argsCopy.withUnsafeMutableBufferPointer { buffer in
+                    bb.doStable(
+                        withTimeout: Int32(1000),
+                        functionName: UnsafeMutablePointer(mutating: cName),
+                        functionPointer: ptr,
+                        args: buffer.baseAddress,
+                        argCount: 0
+                    )
+                })
+            }
+            return (ret, bb.lastError ?? "")
+        }
+
+        let (pidRet, pidErr) = call0("getpid", getpidPtr)
+        parts.append("getpid=\(pidRet) match=\(pidRet == UInt64(bitPattern: Int64(bb.pid)))\(pidErr.isEmpty ? "" : " err=\(pidErr)")")
+        let (uidRet, uidErr) = call0("getuid", getuidPtr)
+        parts.append("getuid=\(uidRet)\(uidErr.isEmpty ? "" : " err=\(uidErr)")")
+        let (euidRet, euidErr) = call0("geteuid", geteuidPtr)
+        parts.append("geteuid=\(euidRet)\(euidErr.isEmpty ? "" : " err=\(euidErr)")")
+        let (ppidRet, ppidErr) = call0("getppid", getppidPtr)
+        parts.append("getppid=\(ppidRet)\(ppidErr.isEmpty ? "" : " err=\(ppidErr)")")
+
+        let springAliveAfter = mgr.sbProc?.isTargetAlive ?? false
+        parts.append("springboard pid=\(springPidBefore) alive=\(springAliveBefore)->\(springAliveAfter)")
+        return "backboardd-poc: " + parts.joined(separator: " | ")
+    }
+
+    private func runPhase0(mode: Int) -> String {
+        guard let proc = mgr.sbProc, mgr.rcready, !proc.isBroken else {
+            return "phase0: SpringBoard RemoteCall session is not ready"
+        }
+        return rc_phase0_probe(proc, mode)
     }
 
     private func isRemoteCallFailure(_ result: String) -> Bool {
