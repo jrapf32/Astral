@@ -22,6 +22,7 @@ enum LaraEffect: Equatable, Sendable {
     struct Gravity: Equatable, Sendable {
         let magnitude: Double
         let angle: Double
+        var includeDock: Bool = true
     }
 
     struct Ink: Equatable, Sendable, Codable {
@@ -163,7 +164,9 @@ final class LaraTweakHost: TweakHost {
         }
         if let saved = defaults.dictionary(forKey: Self.gravityKey) as? [String: Double],
            let magnitude = saved["magnitude"], let angle = saved["angle"] {
-            gravity = .init(magnitude: magnitude, angle: angle)
+            let legacyDock = defaults.object(forKey: "ch_gravity_dock") as? Bool ?? true
+            gravity = .init(magnitude: magnitude, angle: angle,
+                            includeDock: saved["includeDock"].map { $0 != 0 } ?? legacyDock)
         }
     }
 
@@ -174,7 +177,7 @@ final class LaraTweakHost: TweakHost {
 
     private func saveGravity(_ value: LaraEffect.Gravity?) {
         gravity = value
-        defaults.set(value.map { ["magnitude": $0.magnitude, "angle": $0.angle] }, forKey: Self.gravityKey)
+        defaults.set(value.map { ["magnitude": $0.magnitude, "angle": $0.angle, "includeDock": $0.includeDock ? 1.0 : 0.0] }, forKey: Self.gravityKey)
     }
 
     private func read(_ key: Preference) -> Value {
@@ -253,7 +256,8 @@ final class LaraTweakHost: TweakHost {
              relayout: !steps.isEmpty && settings[.hideLabels] == "true")
 
         let nextGravity = settings[.gravity].flatMap(Double.init).map {
-            LaraEffect.Gravity(magnitude: $0 / 16, angle: .pi / 2 + snapshot.number(.tilt) * .pi / 180)
+            LaraEffect.Gravity(magnitude: $0 / 16, angle: .pi / 2 + snapshot.number(.tilt) * .pi / 180,
+                               includeDock: settings[.dockPhysics] != "false")
         }
         let layoutWillStopGravity = steps.contains {
             $0.key == .columns || $0.key == .scale || $0.key == .radius

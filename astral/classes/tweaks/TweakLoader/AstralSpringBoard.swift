@@ -83,7 +83,6 @@ struct LaraSpringBoard: LaraEffectRunner {
             }
         case .gravity(let config):
             name = "Gravity Lite"
-            let dock = d.object(forKey: "ch_gravity_dock") as? Bool ?? true
             let rotation = d.object(forKey: "ch_gravity_rotation") as? Bool ?? true
             let bounce = number("ch_gravity_bounce", 0.25), friction = number("ch_gravity_friction", 0.1)
             let resistance = number("ch_gravity_resistance"), angular = number("ch_gravity_angular")
@@ -91,7 +90,7 @@ struct LaraSpringBoard: LaraEffectRunner {
             if config != nil { mgr.startGravityMotionUpdates() } else { mgr.stopGravityMotionUpdates() }
             work = { _ in
                 guard let config else { return ch_gravity_stop() }
-                guard ch_gravity_apply_ex(dock, rotation, config.magnitude, bounce, friction,
+                guard ch_gravity_apply_ex(config.includeDock, rotation, config.magnitude, bounce, friction,
                                           resistance, angular, explosion) else { return false }
                 guard ch_gravity_update_angle(config.angle, config.magnitude) else { return false }
                 // Gravity snapshots are added inside each page layer after

@@ -22,7 +22,7 @@
   {
     "version": 1, "id": "lara.gravity", "name": "Gravity", "author": "lara",
     "summary": "Drop and tilt the icon grid",
-    "params": ["@param:slider|gravity|Drop distance|16", "@param:slider|tilt|Tilt|9"]
+    "params": ["@param:slider|gravity|Drop distance|16", "@param:slider|tilt|Tilt|9", "@param:switch|dockPhysics|Dock Physics|true"]
   },
   {
     "version": 1, "id": "lara.milkyway", "name": "MilkyWay Reborn", "author": "34306 / akusio",

@@ -9,7 +9,7 @@ public struct LoaderError: LocalizedError {
 /// Each setting is also the key used in a Cyanide @param declaration.
 public enum Setting: String, CaseIterable, Codable, Sendable {
     case accent, compact, dark, radius, scale, hideLabels, grayscale, columns, bounce
-    case flakes, speed, snowColor, lift, rotation, reverse, gravity, tilt
+    case flakes, speed, snowColor, lift, rotation, reverse, gravity, tilt, dockPhysics
     case milkyway
 
     public enum Control: Equatable, Sendable {
@@ -188,6 +188,13 @@ public struct Library: Equatable, Sendable {
             let record = byID[recipe.id]
             let builtIn = entries.count < bundled.count
             entries.append(Entry(recipe: recipe, bundled: builtIn, enabled: record?.enabled ?? false))
+            // Carry over the old preference until the loader saves its own value.
+            if builtIn, recipe.id == "lara.gravity",
+               recipe.controls.contains(where: { $0.id == .dockPhysics }),
+               record?.values[Setting.dockPhysics.rawValue] == nil,
+               let legacy = UserDefaults.standard.object(forKey: "ch_gravity_dock") as? Bool {
+                try set(recipe.id, .dockPhysics, String(legacy))
+            }
             for (key, value) in record?.values ?? [:] {
                 guard let setting = Setting(rawValue: key) else { throw LoaderError("Unknown saved setting.") }
                 try set(recipe.id, setting, value)
@@ -196,8 +203,15 @@ public struct Library: Equatable, Sendable {
     }
 
     public func saved() throws -> Data {
-        try JSONEncoder().encode(entries.map {
-            Record(id: $0.id, source: $0.bundled ? nil : try $0.recipe.encoded(), enabled: $0.enabled, values: $0.values)
+        try JSONEncoder().encode(entries.map { entry in
+            var values = entry.values
+            // Persist Reset's default too, so the legacy preference cannot override it.
+            if entry.bundled, entry.id == "lara.gravity",
+               let dock = entry.recipe.controls.first(where: { $0.id == .dockPhysics }) {
+                values[dock.id.rawValue] = entry.value(dock)
+            }
+            return Record(id: entry.id, source: entry.bundled ? nil : try entry.recipe.encoded(),
+                          enabled: entry.enabled, values: values)
         })
     }
 

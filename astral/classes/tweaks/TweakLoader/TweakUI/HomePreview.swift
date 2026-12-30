@@ -247,10 +247,16 @@ struct HomePreview: View {
                     }.accessibilityLabel("Page \(selected + 1) of \(pages)").accessibilityIdentifier(expanded ? "expandedNextPage" : "nextPage")
                 }
                 if !dock.isEmpty && !wide {
+                    let moves = state.settings[.gravity] != nil && state.settings[.dockPhysics] != "false"
+                    let drop = moves ? state.number(.gravity) * 0.24 : 0
+                    let tilt = moves ? state.number(.tilt) : 0
                     HStack(spacing: 0) {
                         ForEach(dock, id: \.self) { id in
                             if let data = state.icons.images[id] {
                                 AppTile(id: id, data: data, state: state, size: side, dock: true)
+                                    .rotationEffect(.degrees(tilt))
+                                    .offset(y: drop)
+                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: moves)
                             }
                         }
                     }.frame(height: expanded ? 88 : 57)
