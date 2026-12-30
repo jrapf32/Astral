@@ -985,7 +985,7 @@ private final class AstralReleaseChecker: ObservableObject {
     @Published private(set) var checked = UserDefaults.standard.double(forKey: "astral.release.checked")
     @Published private(set) var busy = false
     @Published private(set) var failure: String?
-    @Published var banner: String?
+    @Published private(set) var banner: String?
     private var request: Task<Void, Never>?
     private var opened = false
 
@@ -1079,36 +1079,69 @@ struct AstralReleaseMonitor: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if let tag = checker.banner {
-                    HStack(spacing: 12) {
-                        AstralMenuIcon(symbol: "arrow.up.circle.fill")
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Update available").font(.subheadline.bold())
-                            Text("Astral \(tag) on GitHub · Installed \(AppInfo.appVersion)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                        Spacer(minLength: 0)
-                        Button { checker.banner = nil } label: {
-                            Image(systemName: "xmark").frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel("Dismiss update notice")
-                    }
-                    .padding(.leading, 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor.opacity(0.45))
-                            .allowsHitTesting(false)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                }
-            }
             .environmentObject(checker)
             .onAppear { checker.updatePhase(phase) }
             .onChange(of: phase) { checker.updatePhase($0) }
+    }
+}
+
+// Shared across windows for this process only. Relaunching resets Ignore.
+@MainActor
+private final class AstralUpdateSession: ObservableObject {
+    static let shared = AstralUpdateSession()
+    @Published var ignored = false
+}
+
+struct AstralUpdateHeader: View {
+    @EnvironmentObject private var checker: AstralReleaseChecker
+    @ObservedObject private var session = AstralUpdateSession.shared
+
+    var body: some View {
+        if !session.ignored, let tag = checker.banner {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    summary.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    ignoreButton.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    summary
+                    ignoreButton
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .textCase(nil)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+            .padding(.bottom, 6)
+            .accessibilityIdentifier("astral.update.\(tag)")
+        }
+    }
+
+    private var summary: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update available").font(.subheadline.bold()).foregroundStyle(.primary)
+                Text("\(checker.latest) · Installed \(AppInfo.appVersion)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var ignoreButton: some View {
+        Button { session.ignored = true } label: {
+            Text("Ignore").font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityHint("Hides update notices until Astral fully closes.")
     }
 }
 

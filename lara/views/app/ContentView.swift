@@ -36,7 +36,10 @@ struct ContentView: View {
                     }
                     .listRowBackground(AstralCardBackground())
                 } header: {
-                    AstralDashboardHeader(title: "Device", expanded: $deviceExpanded)
+                    VStack(spacing: 0) {
+                        AstralUpdateHeader()
+                        AstralDashboardHeader(title: "Device", expanded: $deviceExpanded)
+                    }
                 }
                 Section {
                     if performanceExpanded {
