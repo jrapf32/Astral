@@ -42,6 +42,7 @@ enum logsdisplaymode: String, CaseIterable {
 }
 
 struct SettingsView: View {
+    @State private var appIcon = AstralIcon.current
     @EnvironmentObject var mgr: laramgr
     
     @AppStorage("selectedMethod") private var selectedMethod: method = .hybrid
@@ -69,7 +70,13 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
-                    AppInfoCell()
+                    AppInfoCell(icon: Image(appIcon.preview))
+                    NavigationLink {
+                        AstralIconPicker(selected: $appIcon)
+                    } label: {
+                        LabeledContent("App Icon", value: appIcon.title)
+                    }
+                    .onAppear { appIcon = AstralIcon.current }
                     NavigationLink("Astral Storage") { LaraStorageView() }
                     NavigationLink {
                         DeviceInformationView()
@@ -380,5 +387,107 @@ struct SettingsView: View {
         
         mgr.logmsg("Kernelcache data cleared")
         mgr.hasOffsets = false
+    }
+}
+
+
+private enum AstralIcon: String, CaseIterable {
+    case star = "AppIcon"
+    case horizon = "EventHorizon"
+    case polaris = "Polaris"
+    case orbital = "OrbitalA"
+
+    var title: String {
+        switch self {
+        case .star: return "Astral Star"
+        case .horizon: return "Event Horizon"
+        case .polaris: return "Polaris"
+        case .orbital: return "Orbital A"
+        }
+    }
+
+    var preview: String { rawValue + "Preview" }
+    var alternateName: String? { self == .star ? nil : rawValue }
+
+    @MainActor static var current: Self {
+        Self(rawValue: UIApplication.shared.alternateIconName ?? "") ?? .star
+    }
+}
+
+private struct AstralIconPicker: View {
+    @Binding var selected: AstralIcon
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pending: AstralIcon?
+    @State private var failure: String?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(AstralIcon.allCases, id: \.self) { icon in
+                    Button {
+                        choose(icon)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(icon.preview)
+                                .resizable()
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading) {
+                                Text(icon.title).foregroundStyle(.primary)
+                                if icon == .star {
+                                    Text("Default").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if pending == icon {
+                                ProgressView()
+                            } else if selected == icon {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected == icon ? .isSelected : [])
+                    .disabled(pending != nil || !UIApplication.shared.supportsAlternateIcons)
+                }
+            } footer: {
+                if !UIApplication.shared.supportsAlternateIcons {
+                    Text("Alternate icons are unavailable in this installation of Astral.")
+                }
+            }
+        }
+        .navigationTitle("App Icon")
+        .onAppear { selected = AstralIcon.current }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { selected = AstralIcon.current }
+        }
+        .alert("Couldn’t Change App Icon", isPresented: Binding(
+            get: { failure != nil },
+            set: { if !$0 { failure = nil } }
+        )) {
+            Button("OK", role: .cancel) { failure = nil }
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    @MainActor private func choose(_ icon: AstralIcon) {
+        guard pending == nil, selected != icon, UIApplication.shared.supportsAlternateIcons else { return }
+        pending = icon
+        Task { @MainActor in
+            defer {
+                selected = AstralIcon.current
+                pending = nil
+            }
+            do {
+                try await UIApplication.shared.setAlternateIconName(icon.alternateName)
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
     }
 }

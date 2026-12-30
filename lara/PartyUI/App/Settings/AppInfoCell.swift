@@ -8,11 +8,12 @@
 import SwiftUI
 
 public struct AppInfoCell: View {
-    public init() {}
+    private let icon: Image?
+    public init(icon: Image? = nil) { self.icon = icon }
     
     public var body: some View {
         HStack(spacing: 14) {
-            AppIcon()
+            if let icon = icon { AppIcon(image: icon) } else { AppIcon() }
             VStack(alignment: .leading) {
                 Text(AppInfo.appName)
                     .font(.system(.title3, weight: .semibold))
