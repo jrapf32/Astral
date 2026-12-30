@@ -1497,6 +1497,10 @@ static uint64_t mw_shortcut_item_for_bundle(const char *bundleID, const char *la
     if (nsTitle) mw_set_object(item, "setLocalizedTitle:", nsTitle);
     if (nsLara) mw_set_object(item, "setBundleIdentifierToLaunch:", nsLara);
     if (nsType) mw_set_object(item, "setType:", nsType);
+    // 1 = background activation so selecting "Open in Window" does not bring
+    // Astral to the foreground; the already-running scene delegate receives it.
+    if (r_responds_main(item, "setActivationMode:"))
+        mw_set_int(item, "setActivationMode:", 1);
     if (nsTitle) r_release(nsTitle);
     if (nsLara) r_release(nsLara);
     if (nsType) r_release(nsType);
@@ -2619,6 +2623,26 @@ bool mw_open_app(const char *bundleID, const char *sceneID)
     if (!mw_launch_app_suspended(bundleID)) return false;
     mw_queue_open(bundleID, sceneID);
     return true;
+}
+
+bool mw_return_to_home(void)
+{
+    if (!mw_sync_session()) return false;
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app)) return false;
+    static const char *sels[] = {
+        "_simulateHomeButtonPress",
+        "_simulateHomeButtonPressWithCompletion:",
+        "_handleGotoHomeScreenShortcut:",
+        "_handleHomeButton", NULL
+    };
+    for (int i = 0; sels[i]; i++) {
+        if (!r_responds_main(app, sels[i])) continue;
+        r_msg2_main(app, sels[i], 0, 0, 0, 0);
+        return true;
+    }
+    return false;
 }
 
 bool mw_close_all_windows(void)

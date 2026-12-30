@@ -12,4 +12,5 @@ void mw_stop(void);
 void mw_forget(void);
 bool mw_open_app(const char *bundleID, const char *sceneID);
 bool mw_close_all_windows(void);
+bool mw_return_to_home(void);
 int mw_window_count(void);

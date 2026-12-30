@@ -48,6 +48,18 @@ enum LaraMilkyWayController {
         }
     }
 
+    @discardableResult
+    static func returnToHome(manager: laramgr) async -> Bool {
+        let ok = await withCheckedContinuation { continuation in
+            CyanideHomeRuntime.runSpringBoardWithSession(
+                manager,
+                name: "MilkyWay · Return Home",
+                work: { _ in mw_return_to_home() }
+            ) { continuation.resume(returning: $0) }
+        }
+        return ok
+    }
+
     private static func run(manager: laramgr, name: String,
                             work: @escaping (RemoteCall) -> Bool) async throws {
         let ok = await withCheckedContinuation { continuation in

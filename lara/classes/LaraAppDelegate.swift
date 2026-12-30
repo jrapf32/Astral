@@ -1,15 +1,31 @@
 import UIKit
 
 final class LaraAppDelegate: NSObject, UIApplicationDelegate {
-    func application(_ application: UIApplication,
-                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(
+            name: "Default Configuration",
+            sessionRole: connectingSceneSession.role
+        )
+        if connectingSceneSession.role == .windowApplication {
+            configuration.delegateClass = LaraSceneDelegate.self
+        }
+        return configuration
+    }
+}
+
+final class LaraSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        if let item = connectionOptions.shortcutItem {
             _ = handleShortcut(item)
         }
-        return true
     }
 
-    func application(_ application: UIApplication,
+    func windowScene(_ windowScene: UIWindowScene,
                      performActionFor shortcutItem: UIApplicationShortcutItem,
                      completionHandler: @escaping (Bool) -> Void) {
         completionHandler(handleShortcut(shortcutItem))
@@ -24,16 +40,18 @@ final class LaraAppDelegate: NSObject, UIApplicationDelegate {
         }
         Task { @MainActor in
             do {
+                laramgr.shared.logmsg("(milkyway) shortcut open \(target)")
                 try await LaraMilkyWayController.openApp(target, manager: laramgr.shared)
-                // Return to Home so the new floating window is visible instead
-                // of leaving Astral covering it.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    for name in ["suspend", "_suspend"] {
-                        let suspend = NSSelectorFromString(name)
-                        if UIApplication.shared.responds(to: suspend) {
-                            UIApplication.shared.perform(suspend)
-                            break
-                        }
+                if await LaraMilkyWayController.returnToHome(manager: laramgr.shared) {
+                    return
+                }
+                // Fall back to UIKit's private background selector if SpringBoard
+                // did not expose a home-button selector on this build.
+                for name in ["suspend", "_suspend"] {
+                    let suspend = NSSelectorFromString(name)
+                    if UIApplication.shared.responds(to: suspend) {
+                        UIApplication.shared.perform(suspend)
+                        break
                     }
                 }
             } catch {
