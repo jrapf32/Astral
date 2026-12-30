@@ -164,6 +164,16 @@ public struct LoaderConfiguration: Equatable, Sendable {
         applied = snapshot
     }
 
+    /// Applies the saved (last-committed) configuration without overwriting
+    /// any unapplied draft. Used when RemoteCall is initialized or re-created.
+    public func applySavedForRemoteCall() async throws {
+        try begin()
+        defer { applying = false }
+        let snapshot = saved.snapshot
+        try await host.reapply(snapshot)
+        applied = snapshot
+    }
+
     public func update(_ edit: (inout LoaderConfiguration) throws -> Void) async throws {
         let hadDraft = configuration != saved
         var nextSaved = saved

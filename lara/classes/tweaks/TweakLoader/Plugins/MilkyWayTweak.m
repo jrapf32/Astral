@@ -1,0 +1,2638 @@
+//
+//  MilkyWayTweak.m
+//  Astral / lara
+//
+//  RemoteCall-only port of MilkyWayReborn (https://github.com/34306/MilkyWayReborn).
+//  Original MilkyWay2 by akusio; MilkyWayReborn by 34306.
+//
+//  There is no dylib injection here. lara creates the passthrough windows,
+//  title bars, host scenes and gesture recognizers in SpringBoard through its
+//  existing RemoteCall session, and polls their state on the live Tweak SDK
+//  ticker. This keeps the port compatible with the same sideloaded build and
+//  code-signing model as every other Astral tweak.
+//
+
+#import "MilkyWayTweak.h"
+#import "../../../cyanide_home/CHome.h"
+#import "../../../cyanide_status/sb_walk.h"
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <math.h>
+#import <stdarg.h>
+#import <signal.h>
+#import <string.h>
+#import <stdlib.h>
+#import <time.h>
+
+#define MW_MAX_WINDOWS       8
+#define MW_MAX_LAYERS        16
+#define MW_MAX_PENDING       4
+#define MW_MAX_SUBVIEWS      32
+#define MW_TITLE_BAR_WIDTH   100.0
+
+typedef struct {
+    double x, y, w, h;
+} MWCGRect;
+
+typedef struct {
+    double x, y;
+} MWCGPoint;
+
+typedef struct {
+    double a, b, c, d, tx, ty;
+} MWAffine;
+
+typedef struct {
+    double r, g, b, a;
+} MWColor;
+
+typedef struct {
+    MWColor closeColor, minColor, maxColor, titleBarColor, titleLabelColor, stretchColor;
+    MWCGRect closeFrame, minFrame, maxFrame, stretchFrame, titleLabelFrame;
+    double closeRadius, minRadius, maxRadius, stretchRadius;
+    bool closeRight, minRight, maxRight, stretchRight;
+    double titleBarHeight, titleLabelFontSize;
+} MWTheme;
+
+typedef struct {
+    bool used;
+    int slot;
+    char bundleID[192];
+    char sceneID[256];
+    char title[256];
+
+    uint64_t window;
+    uint64_t mainView;
+    uint64_t titleBar;
+    uint64_t label;
+    uint64_t closeView;
+    uint64_t minView;
+    uint64_t maxView;
+    uint64_t handle;
+    uint64_t container;
+    uint64_t keyboardWindow;
+    uint64_t scene;
+    MWCGRect sceneOrigFrame;
+    uint64_t assertion;
+    uint64_t referenceView;
+
+    uint64_t panTitle;
+    uint64_t panResize;
+    uint64_t btnClose;
+    uint64_t btnMin;
+    uint64_t btnMax;
+    uint64_t btnHandle;
+
+    uint64_t colClose, colMin, colMax, colTitleBar, colTitleLabel;
+    uint64_t colStretch, colMain, colClear, colBorder;
+
+    double x, y, w, h;
+    double savedX, savedY, savedW, savedH;
+    double titleH;
+    double ratio;
+    bool open;
+    bool aspectLock;
+    bool scaleMode;
+
+    bool dragActive;
+    bool resizeActive;
+    bool btnActive[4];
+    double dragStartX, dragStartY;
+    double resizeStartX, resizeStartY, resizeStartW, resizeStartH;
+    double lastResizeTX, lastResizeTY;
+    double lastHandlePress;
+    double lastHandleDown;
+    bool handleDragged;
+
+    MWCGRect theme_closeFrame;
+    MWCGRect theme_minFrame;
+    MWCGRect theme_maxFrame;
+    MWCGRect theme_stretchFrame;
+    MWCGRect theme_titleLabelFrame;
+    bool theme_closeRight;
+    bool theme_minRight;
+    bool theme_maxRight;
+    bool theme_stretchRight;
+
+    double createdAt;
+    double lastWake;
+    double lastAppCheck;
+    double lastLayerCheck;
+    double lastSceneLookup;
+    int orientation;
+
+    uint64_t layers[MW_MAX_LAYERS];
+    int layerCount;
+    int lastContentStateLogged;
+} MWWindow;
+
+typedef struct {
+    bool active;
+    char bundleID[192];
+    char sceneID[256];
+    double deadline;
+    double lastAttempt;
+} MWPending;
+
+static MWWindow g_windows[MW_MAX_WINDOWS];
+static MWPending g_pending[MW_MAX_PENDING];
+static bool g_started = false;
+static int g_sessionPid = 0;
+static uint64_t g_sessionGen = 0;
+
+static uint64_t g_switcherView = 0;
+static uint64_t g_switcherRecognizer = 0;
+static bool g_switcherTriggered = false;
+static int g_windowLevelClock = 0;
+
+// Home-screen "Open in Window" shortcut hook (SBIconView.applicationShortcutItems).
+#define MW_SHORTCUT_TYPE_PREFIX "com.astral.milkyway.open."
+#define MW_SHORTCUT_CACHE 256
+static bool g_shortcutHookInstalled = false;
+static bool g_shortcutMaterialized = false;
+static uint64_t g_shortcutMethod = 0;
+static uint64_t g_shortcutOriginalIMP = 0;
+static uint64_t g_shortcutGetterIMP = 0;
+static uint64_t g_shortcutKey = 0;
+static double g_lastShortcutScan = 0;
+static double g_lastShortcutFullScan = 0;
+static uint64_t g_shortcutSeenViews[MW_SHORTCUT_CACHE];
+static char g_shortcutSeenBundles[MW_SHORTCUT_CACHE][192];
+static int g_shortcutSeenNext = 0;
+
+extern uint64_t ch_r_call_addr(int timeout, uint64_t pcAddr, const char *fnName,
+                               uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                               uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+
+static void mw_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void mw_log(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    ch_logf("[MW] %s\n", buf);
+}
+
+static double mw_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
+static bool mw_kind_of(uint64_t obj, const char *className)
+{
+    if (!r_is_objc_ptr(obj) || !className) return false;
+    uint64_t cls = r_class(className);
+    if (!cls) return false;
+    if (!r_responds_main(obj, "isKindOfClass:")) return false;
+    return r_msg2_main(obj, "isKindOfClass:", cls, 0, 0, 0) != 0;
+}
+
+static uint64_t mw_msg_retained(uint64_t obj, const char *sel)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return 0;
+    if (!r_responds_main(obj, sel)) return 0;
+    return r_msg2_main_retained(obj, sel);
+}
+
+static uint64_t mw_msg_object(uint64_t obj, const char *sel)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return 0;
+    if (!r_responds_main(obj, sel)) return 0;
+    return r_msg2_main(obj, sel, 0, 0, 0, 0);
+}
+
+static uint64_t mw_msg_object1(uint64_t obj, const char *sel, uint64_t a0)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return 0;
+    if (!r_responds_main(obj, sel)) return 0;
+    return r_msg2_main(obj, sel, a0, 0, 0, 0);
+}
+
+static uint64_t mw_msg_u64(uint64_t obj, const char *sel)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return 0;
+    if (!r_responds_main(obj, sel)) return 0;
+    return r_msg2_main(obj, sel, 0, 0, 0, 0);
+}
+
+static bool mw_msg_bool(uint64_t obj, const char *sel)
+{
+    return (mw_msg_u64(obj, sel) & 0xff) != 0;
+}
+
+static void mw_set_bool(uint64_t obj, const char *sel, bool value)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    uint8_t v = value ? 1 : 0;
+    r_msg2_main_raw(obj, sel, &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_double(uint64_t obj, const char *sel, double value)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main_raw(obj, sel, &value, sizeof(value), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_int(uint64_t obj, const char *sel, int64_t value)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    uint64_t v = (uint64_t)value;
+    r_msg2_main_raw(obj, sel, &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_object(uint64_t obj, const char *sel, uint64_t value)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main(obj, sel, value, 0, 0, 0);
+}
+
+static void mw_set_rect(uint64_t obj, const char *sel, MWCGRect rect)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main_raw(obj, sel, &rect, sizeof(rect), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_point(uint64_t obj, const char *sel, MWCGPoint pt)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main_raw(obj, sel, &pt, sizeof(pt), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_set_affine(uint64_t obj, const char *sel, MWAffine t)
+{
+    if (!r_is_objc_ptr(obj) || !sel) return;
+    if (!r_responds_main(obj, sel)) return;
+    r_msg2_main_raw(obj, sel, &t, sizeof(t), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static bool mw_get_rect(uint64_t obj, const char *sel, MWCGRect *out)
+{
+    if (!r_is_objc_ptr(obj) || !sel || !out) return false;
+    if (!r_responds_main(obj, sel)) return false;
+    memset(out, 0, sizeof(*out));
+    return r_msg2_main_struct_ret(obj, sel, out, sizeof(*out),
+                                  NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+}
+
+static bool mw_get_point(uint64_t obj, const char *sel, uint64_t arg, MWCGPoint *out)
+{
+    if (!r_is_objc_ptr(obj) || !sel || !out) return false;
+    if (!r_responds_main(obj, sel)) return false;
+    memset(out, 0, sizeof(*out));
+    return r_msg2_main_struct_ret(obj, sel, out, sizeof(*out),
+                                  &arg, sizeof(arg), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static uint64_t mw_retain(uint64_t obj)
+{
+    if (!r_is_objc_ptr(obj)) return 0;
+    r_msg2_main(obj, "retain", 0, 0, 0, 0);
+    return obj;
+}
+
+static void mw_release(uint64_t obj)
+{
+    if (!r_is_objc_ptr(obj)) return;
+    r_msg2_main(obj, "release", 0, 0, 0, 0);
+}
+
+static bool mw_read_string(uint64_t obj, char *out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!r_is_objc_ptr(obj)) return false;
+    if (!mw_kind_of(obj, "NSString")) return false;
+    return r_read_nsstring(obj, out, cap);
+}
+
+static uint64_t mw_temp_nsstring(const char *s)
+{
+    if (!s || !s[0]) return 0;
+    return r_nsstr_retained(s);
+}
+
+static int mw_collection_count(uint64_t collection)
+{
+    if (!r_is_objc_ptr(collection)) return 0;
+    if (mw_kind_of(collection, "NSArray")) {
+        uint64_t n = mw_msg_u64(collection, "count");
+        return n > 512 ? 512 : (int)n;
+    }
+    if (mw_kind_of(collection, "NSSet")) {
+        uint64_t arr = mw_msg_retained(collection, "allObjects");
+        if (!arr) return 0;
+        uint64_t n = mw_msg_u64(arr, "count");
+        mw_release(arr);
+        return n > 512 ? 512 : (int)n;
+    }
+    return 0;
+}
+
+// Returns a +1 NSArray snapshot for arrays or sets, or 0.
+static uint64_t mw_collection_array(uint64_t collection)
+{
+    if (!r_is_objc_ptr(collection)) return 0;
+    if (mw_kind_of(collection, "NSArray")) return mw_retain(collection);
+    if (mw_kind_of(collection, "NSSet")) return mw_msg_retained(collection, "allObjects");
+    return 0;
+}
+
+static uint64_t mw_array_object(uint64_t array, int index)
+{
+    if (!r_is_objc_ptr(array) || index < 0) return 0;
+    if (!mw_kind_of(array, "NSArray")) return 0;
+    return r_msg2_main(array, "objectAtIndex:", (uint64_t)index, 0, 0, 0);
+}
+
+static uint64_t mw_screen_bounds_rect(MWCGRect *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    uint64_t cls = r_class("UIScreen");
+    uint64_t screen = cls ? r_msg2_main(cls, "mainScreen", 0, 0, 0, 0) : 0;
+    if (!screen) return 0;
+    return mw_get_rect(screen, "bounds", out);
+}
+
+static MWCGRect mw_screen_rect(void)
+{
+    MWCGRect r = {0, 0, 1024, 1366};
+    MWCGRect got;
+    if (mw_screen_bounds_rect(&got) && got.w > 1 && got.h > 1) r = got;
+    return r;
+}
+
+static uint64_t mw_fb_scene_manager(void)
+{
+    uint64_t fb = r_class("FBSceneManager");
+    if (fb && r_responds_main(fb, "sharedInstance"))
+        return r_msg2_main(fb, "sharedInstance", 0, 0, 0, 0);
+    return 0;
+}
+
+static uint64_t mw_scene_manager(void)
+{
+    static const char *workspaces[] = { "SBMainWorkspace", "SBWorkspace", NULL };
+    for (int i = 0; workspaces[i]; i++) {
+        uint64_t cls = r_class(workspaces[i]);
+        if (!cls) continue;
+        if (!r_responds_main(cls, "sharedInstance")) continue;
+        uint64_t ws = r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(ws)) continue;
+        uint64_t mgr = mw_msg_object(ws, "sceneManager");
+        if (r_is_objc_ptr(mgr)) return mgr;
+    }
+    return mw_fb_scene_manager();
+}
+
+static uint64_t mw_candidate_scene(uint64_t candidate, const char *identifier)
+{
+    if (!r_is_objc_ptr(candidate) || !identifier || !identifier[0]) return 0;
+
+    uint64_t scene = 0;
+    if (r_responds_main(candidate, "scene")) {
+        uint64_t s = mw_msg_object(candidate, "scene");
+        if (r_is_objc_ptr(s)) scene = s;
+    }
+    if (!scene && r_responds_main(candidate, "identifier")) scene = candidate;
+
+    char buf[256];
+    if (scene) {
+        uint64_t sid = mw_msg_object(scene, "identifier");
+        if (mw_read_string(sid, buf, sizeof(buf)) && strstr(buf, identifier))
+            return scene;
+        uint64_t pid = mw_msg_object(scene, "persistentIdentifier");
+        if (mw_read_string(pid, buf, sizeof(buf)) && strstr(buf, identifier))
+            return scene;
+    }
+    if (r_responds_main(candidate, "sceneIdentifier")) {
+        uint64_t sid = mw_msg_object(candidate, "sceneIdentifier");
+        if (mw_read_string(sid, buf, sizeof(buf)) && strstr(buf, identifier)) {
+            if (scene) return scene;
+            uint64_t s = mw_msg_object(candidate, "scene");
+            if (r_is_objc_ptr(s)) return s;
+        }
+    }
+    return 0;
+}
+
+static uint64_t mw_scene_from_collection(uint64_t collection, const char *identifier)
+{
+    uint64_t arr = mw_collection_array(collection);
+    if (!arr) return 0;
+    int n = mw_collection_count(arr);
+    uint64_t found = 0;
+    for (int i = 0; i < n && !found; i++) {
+        uint64_t candidate = mw_array_object(arr, i);
+        found = mw_candidate_scene(candidate, identifier);
+    }
+    mw_release(arr);
+    return found;
+}
+
+static uint64_t mw_scene_from_dictionary(uint64_t dict, const char *identifier)
+{
+    if (!mw_kind_of(dict, "NSDictionary") || !identifier || !identifier[0]) return 0;
+
+    uint64_t key = mw_temp_nsstring(identifier);
+    if (key) {
+        if (r_responds_main(dict, "objectForKey:")) {
+            uint64_t candidate = r_msg2_main(dict, "objectForKey:", key, 0, 0, 0);
+            uint64_t scene = mw_candidate_scene(candidate, identifier);
+            if (scene) { r_release(key); return scene; }
+        }
+        r_release(key);
+    }
+
+    uint64_t vals = mw_msg_retained(dict, "allValues");
+    if (vals) {
+        uint64_t found = mw_scene_from_collection(vals, identifier);
+        mw_release(vals);
+        if (found) return found;
+    }
+
+    uint64_t keys = mw_msg_retained(dict, "allKeys");
+    if (keys && mw_kind_of(keys, "NSArray")) {
+        int n = mw_collection_count(keys);
+        uint64_t found = 0;
+        for (int i = 0; i < n && !found; i++) {
+            uint64_t k = mw_array_object(keys, i);
+            char kbuf[256];
+            if (!mw_read_string(k, kbuf, sizeof(kbuf)) || !strstr(kbuf, identifier)) continue;
+            if (r_responds_main(dict, "objectForKey:")) {
+                uint64_t candidate = r_msg2_main(dict, "objectForKey:", k, 0, 0, 0);
+                found = mw_candidate_scene(candidate, identifier);
+            }
+        }
+        mw_release(keys);
+        if (found) return found;
+    } else if (keys) {
+        mw_release(keys);
+    }
+    return 0;
+}
+
+// Fallback scene lookup: walk the scene manager's object ivars and look for
+// dictionaries / arrays that contain the desired scene or scene handle. Uses
+// ivar_getOffset + a remote strchr on the type encoding so we never poke at
+// dyld-shared-cache strings through the page-mapping cache. This mirrors
+// MilkyWayReborn's deep ivar strategy for OS versions that rename or move the
+// scene maps.
+static uint64_t mw_scan_manager_ivars_for_scene(uint64_t obj, const char *identifier, int depth)
+{
+    if (!r_is_objc_ptr(obj) || !identifier || !identifier[0]) return 0;
+    uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0);
+    if (!r_is_objc_ptr(cls)) return 0;
+    uint64_t countPtr = r_dlsym_call(R_TIMEOUT, "malloc", 4, 0, 0, 0, 0, 0, 0, 0);
+    if (!countPtr) return 0;
+    uint32_t zero = 0;
+    ch_remote_write(countPtr, &zero, sizeof(zero));
+    uint64_t ivars = r_dlsym_call(R_TIMEOUT, "class_copyIvarList", cls, countPtr,
+                                   0, 0, 0, 0, 0, 0);
+    uint32_t count = 0;
+    if (ivars) ch_remote_read(countPtr, &count, sizeof(count));
+    r_dlsym_call(R_TIMEOUT, "free", countPtr, 0, 0, 0, 0, 0, 0, 0);
+    if (!ivars) return 0;
+    if (count > 128) count = 128;
+
+    uint64_t found = 0;
+    for (uint32_t i = 0; i < count && !found; i++) {
+        uint64_t ivar = 0;
+        if (!ch_remote_read(ivars + (uint64_t)i * 8, &ivar, sizeof(ivar)) || !ivar) continue;
+        uint64_t typePtr = r_dlsym_call(R_TIMEOUT, "ivar_getTypeEncoding",
+                                        ivar, 0, 0, 0, 0, 0, 0, 0);
+        if (!typePtr) continue;
+        uint64_t at = r_dlsym_call(R_TIMEOUT, "strchr", typePtr, '@', 0, 0, 0, 0, 0, 0);
+        if (at != typePtr) continue; // not an object ivar
+        int64_t offset = (int64_t)r_dlsym_call(R_TIMEOUT, "ivar_getOffset",
+                                               ivar, 0, 0, 0, 0, 0, 0, 0);
+        if (offset < 0) continue;
+        uint64_t value = ch_remote_read64(obj + (uint64_t)offset);
+        if (!r_is_objc_ptr(value)) continue;
+        if (mw_kind_of(value, "NSDictionary")) {
+            if (mw_collection_count(value) <= 256)
+                found = mw_scene_from_dictionary(value, identifier);
+        } else if (mw_kind_of(value, "NSArray") || mw_kind_of(value, "NSSet")) {
+            if (mw_collection_count(value) <= 256)
+                found = mw_scene_from_collection(value, identifier);
+        } else if (depth > 0 &&
+                   !mw_kind_of(value, "NSString") &&
+                   !mw_kind_of(value, "NSNumber") &&
+                   !mw_kind_of(value, "NSData") &&
+                   !mw_kind_of(value, "NSURL") &&
+                   !mw_kind_of(value, "NSDate") &&
+                   !mw_kind_of(value, "NSValue") &&
+                   !mw_kind_of(value, "NSIndexSet") &&
+                   !mw_kind_of(value, "NSBundle")) {
+            // Only descend one level into container-like ivars on fallback.
+            uint64_t sub = mw_scan_manager_ivars_for_scene(value, identifier, depth - 1);
+            if (sub) found = sub;
+        }
+    }
+    r_dlsym_call(R_TIMEOUT, "free", ivars, 0, 0, 0, 0, 0, 0, 0);
+    return found;
+}
+
+static bool mw_is_scene_object(uint64_t obj)
+{
+    return r_is_objc_ptr(obj) &&
+           r_responds_main(obj, "layerManager") &&
+           r_responds_main(obj, "settings") &&
+           r_responds_main(obj, "identifier");
+}
+
+static uint64_t mw_scene_from_result(uint64_t result, const char *identifier)
+{
+    if (!r_is_objc_ptr(result)) return 0;
+    if (mw_is_scene_object(result)) return result;
+    if (r_responds_main(result, "scene")) {
+        uint64_t scene = mw_msg_object(result, "scene");
+        if (mw_is_scene_object(scene)) return scene;
+    }
+    if (mw_kind_of(result, "NSArray") || mw_kind_of(result, "NSSet")) {
+        uint64_t scene = identifier ? mw_scene_from_collection(result, identifier) : 0;
+        if (scene) return scene;
+        uint64_t arr = mw_collection_array(result);
+        if (!arr) return 0;
+        int n = mw_collection_count(arr);
+        if (n > 256) n = 256;
+        for (int i = 0; i < n; i++) {
+            uint64_t item = mw_array_object(arr, i);
+            if (mw_is_scene_object(item)) { mw_release(arr); return item; }
+            if (r_responds_main(item, "scene")) {
+                uint64_t s = mw_msg_object(item, "scene");
+                if (mw_is_scene_object(s)) { mw_release(arr); return s; }
+            }
+        }
+        mw_release(arr);
+    }
+    return 0;
+}
+
+static uint64_t mw_application_for_bundle(const char *bundleID);
+static uint64_t mw_fb_scene_manager(void);
+static uint64_t mw_scene_manager(void);
+static uint64_t mw_scene_from_manager_selectors(uint64_t mgr, const char *identifier);
+
+static uint64_t mw_find_scene_in_application(const char *bundleID, const char *sceneID)
+{
+    if (!bundleID || !bundleID[0]) return 0;
+    uint64_t app = mw_application_for_bundle(bundleID);
+    if (!r_is_objc_ptr(app)) return 0;
+    static const char *singleSceneSels[] = {
+        "mainScene", "scene", "primaryScene", "activeScene", "currentScene", NULL
+    };
+    for (int i = 0; singleSceneSels[i]; i++) {
+        if (!r_responds_main(app, singleSceneSels[i])) continue;
+        uint64_t result = mw_msg_object(app, singleSceneSels[i]);
+        uint64_t scene = mw_scene_from_result(result, bundleID);
+        if (scene) return scene;
+        if (sceneID && sceneID[0]) {
+            scene = mw_scene_from_result(result, sceneID);
+            if (scene) return scene;
+        }
+    }
+    static const char *collections[] = { "scenes", "allScenes", "sceneHandles", NULL };
+    for (int i = 0; collections[i]; i++) {
+        if (!r_responds_main(app, collections[i])) continue;
+        uint64_t coll = mw_msg_object(app, collections[i]);
+        uint64_t scene = mw_scene_from_result(coll, bundleID);
+        if (scene) return scene;
+        if (sceneID && sceneID[0]) {
+            scene = mw_scene_from_result(coll, sceneID);
+            if (scene) return scene;
+        }
+    }
+    // iOS 13+ exposes the app's base scene identifier; feed it to every scene
+    // manager selector (this is the supported way to turn an SBApplication
+    // into an FBScene when -mainScene is unavailable).
+    static const char *identifierSels[] = {
+        "_baseSceneIdentifier", "baseSceneIdentifier", "sceneIdentifier",
+        "persistentSceneIdentifier", NULL
+    };
+    uint64_t managers[2] = { mw_scene_manager(), mw_fb_scene_manager() };
+    for (int i = 0; identifierSels[i]; i++) {
+        if (!r_responds_main(app, identifierSels[i])) continue;
+        uint64_t nsid = mw_msg_object(app, identifierSels[i]);
+        char baseID[256];
+        if (!mw_read_string(nsid, baseID, sizeof(baseID)) || !baseID[0]) continue;
+        for (int m = 0; m < 2; m++) {
+            if (!r_is_objc_ptr(managers[m])) continue;
+            uint64_t scene = mw_scene_from_manager_selectors(managers[m], baseID);
+            if (scene) return scene;
+        }
+    }
+    uint64_t ps = mw_msg_retained(app, "processState");
+    if (ps) {
+        static const char *psSels[] = { "scene", "mainScene", "scenes", NULL };
+        for (int i = 0; psSels[i] && !r_responds_main(ps, psSels[i]); i++) {}
+        for (int i = 0; psSels[i]; i++) {
+            if (!r_responds_main(ps, psSels[i])) continue;
+            uint64_t scene = mw_scene_from_result(mw_msg_object(ps, psSels[i]), bundleID);
+            if (scene) { mw_release(ps); return scene; }
+        }
+        mw_release(ps);
+    }
+    return 0;
+}
+
+static uint64_t mw_scene_from_manager_selectors(uint64_t mgr, const char *identifier)
+{
+    if (!r_is_objc_ptr(mgr) || !identifier || !identifier[0]) return 0;
+    static const char *sels[] = {
+        "sceneWithIdentifier:", "sceneForIdentifier:", "existingSceneWithIdentifier:",
+        "sceneFromIdentityToken:", "sceneFromIdentityTokenStringRepresentation:", NULL
+    };
+    uint64_t key = mw_temp_nsstring(identifier);
+    if (!key) return 0;
+    uint64_t found = 0;
+    for (int i = 0; sels[i] && !found; i++) {
+        if (!r_responds_main(mgr, sels[i])) continue;
+        uint64_t result = r_msg2_main(mgr, sels[i], key, 0, 0, 0);
+        found = mw_scene_from_result(result, identifier);
+    }
+    r_release(key);
+    return found;
+}
+
+static uint64_t mw_scene_from_manager(uint64_t mgr, const char *identifier)
+{
+    if (!r_is_objc_ptr(mgr) || !identifier || !identifier[0]) return 0;
+
+    uint64_t selected = mw_scene_from_manager_selectors(mgr, identifier);
+    if (selected) return selected;
+
+    static const char *managerDictIvars[] = { "_scenesByID", "_scenes", NULL };
+    for (int i = 0; managerDictIvars[i]; i++) {
+        uint64_t dict = r_ivar_value(mgr, managerDictIvars[i]);
+        uint64_t scene = mw_scene_from_dictionary(dict, identifier);
+        if (scene) return scene;
+    }
+
+    uint64_t workspace = r_ivar_value(mgr, "_workspace");
+    if (r_is_objc_ptr(workspace)) {
+        static const char *wsDictIvars[] = {
+            "_allScenesByID", "_scenesByIdentifier", "_scenesByID", NULL
+        };
+        for (int i = 0; wsDictIvars[i]; i++) {
+            uint64_t dict = r_ivar_value(workspace, wsDictIvars[i]);
+            uint64_t scene = mw_scene_from_dictionary(dict, identifier);
+            if (scene) return scene;
+        }
+    }
+
+    static const char *mapIvars[] = {
+        "_persistentMapSceneIdentityToSceneHandle",
+        "_transientMapSceneIdentityToSceneHandle", NULL
+    };
+    for (int i = 0; mapIvars[i]; i++) {
+        uint64_t map = r_ivar_value(mgr, mapIvars[i]);
+        if (!mw_kind_of(map, "NSDictionary") && !mw_kind_of(map, "NSSet") &&
+            !mw_kind_of(map, "NSArray")) continue;
+        uint64_t scene = mw_scene_from_collection(map, identifier);
+        if (scene) return scene;
+        if (mw_kind_of(map, "NSDictionary")) {
+            uint64_t vals = mw_msg_retained(map, "allValues");
+            if (vals) {
+                scene = mw_scene_from_collection(vals, identifier);
+                mw_release(vals);
+            }
+            if (scene) return scene;
+        }
+    }
+
+    if (r_responds_main(mgr, "sceneWithIdentifier:")) {
+        uint64_t scene = mw_scene_from_manager_selectors(mgr, identifier);
+        if (scene) return scene;
+    }
+
+    if (r_responds_main(mgr, "allScenes")) {
+        uint64_t all = mw_msg_retained(mgr, "allScenes");
+        if (all) {
+            uint64_t scene = mw_scene_from_collection(all, identifier);
+            mw_release(all);
+            if (scene) return scene;
+        }
+    }
+
+    uint64_t scanned = mw_scan_manager_ivars_for_scene(mgr, identifier, 1);
+    if (scanned) return scanned;
+    if (r_is_objc_ptr(workspace)) {
+        scanned = mw_scan_manager_ivars_for_scene(workspace, identifier, 1);
+        if (scanned) return scanned;
+    }
+    return 0;
+}
+
+static uint64_t mw_find_scene_identifier(const char *identifier)
+{
+    if (!identifier || !identifier[0]) return 0;
+    uint64_t appScene = mw_find_scene_in_application(identifier, identifier);
+    if (appScene) return appScene;
+
+    uint64_t managers[2] = { mw_scene_manager(), mw_fb_scene_manager() };
+    for (int i = 0; i < 2; i++) {
+        if (!r_is_objc_ptr(managers[i])) continue;
+        if (i == 1 && managers[1] == managers[0]) continue;
+        uint64_t scene = mw_scene_from_manager(managers[i], identifier);
+        if (scene) return scene;
+    }
+
+    uint64_t sbMgr = r_class("SBSceneManager");
+    uint64_t identityProvider = r_class("SBSceneIdentityProvider");
+    if (sbMgr && identityProvider &&
+        r_responds_main(sbMgr, "existingSceneHandleForSceneIdentity:") &&
+        r_responds_main(identityProvider, "identityForIdentifier:")) {
+        uint64_t key = mw_temp_nsstring(identifier);
+        if (key) {
+            uint64_t identity = r_msg2_main(identityProvider, "identityForIdentifier:", key, 0, 0, 0);
+            r_release(key);
+            if (r_is_objc_ptr(identity)) {
+                uint64_t handle = r_msg2_main(sbMgr, "existingSceneHandleForSceneIdentity:",
+                                              identity, 0, 0, 0);
+                uint64_t scene = mw_candidate_scene(handle, identifier);
+                if (scene) return scene;
+            }
+        }
+    }
+    return 0;
+}
+
+static uint64_t mw_find_scene(const char *bundleID, const char *sceneID)
+{
+    if (bundleID && bundleID[0]) {
+        uint64_t scene = mw_find_scene_identifier(bundleID);
+        if (scene) return scene;
+    }
+    if (sceneID && sceneID[0]) {
+        uint64_t scene = mw_find_scene_identifier(sceneID);
+        if (scene) return scene;
+    }
+    return 0;
+}
+
+static uint64_t mw_application_controller(void)
+{
+    uint64_t cls = r_class("SBApplicationController");
+    if (!cls || !r_responds_main(cls, "sharedInstance")) return 0;
+    return r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+}
+
+static uint64_t mw_application_for_bundle(const char *bundleID)
+{
+    if (!bundleID || !bundleID[0]) return 0;
+    uint64_t ctrl = mw_application_controller();
+    if (!ctrl || !r_responds_main(ctrl, "applicationWithBundleIdentifier:")) return 0;
+    uint64_t key = mw_temp_nsstring(bundleID);
+    if (!key) return 0;
+    uint64_t app = r_msg2_main(ctrl, "applicationWithBundleIdentifier:", key, 0, 0, 0);
+    r_release(key);
+    return app;
+}
+
+static bool mw_app_is_running(uint64_t app)
+{
+    if (!r_is_objc_ptr(app)) return false;
+    uint64_t ps = mw_msg_retained(app, "processState");
+    if (!ps) return false;
+    bool running = mw_msg_bool(ps, "isRunning");
+    mw_release(ps);
+    return running;
+}
+
+static int mw_app_pid(uint64_t app)
+{
+    if (!r_is_objc_ptr(app)) return 0;
+    if (r_responds_main(app, "pid")) {
+        int64_t pid = (int64_t)r_msg2_main(app, "pid", 0, 0, 0, 0);
+        if (pid > 0) return (int)pid;
+    }
+    uint64_t ps = mw_msg_retained(app, "processState");
+    if (!ps) return 0;
+    int pid = 0;
+    if (r_responds_main(ps, "pid")) pid = (int)(int64_t)r_msg2_main(ps, "pid", 0, 0, 0, 0);
+    mw_release(ps);
+    return pid;
+}
+
+static void mw_update_scene_settings(uint64_t scene, MWCGRect frame, int orientation, bool foreground)
+{
+    if (!r_is_objc_ptr(scene)) return;
+    uint64_t settings = mw_msg_retained(scene, "settings");
+    uint64_t mutableSettings = 0;
+    if (r_responds_main(scene, "mutableSettings"))
+        mutableSettings = mw_msg_retained(scene, "mutableSettings");
+    if (!mutableSettings && settings && r_responds_main(settings, "mutableCopy"))
+        mutableSettings = mw_msg_retained(settings, "mutableCopy");
+    if (!mutableSettings) mutableSettings = mw_retain(settings);
+    if (settings) mw_release(settings);
+    if (!mutableSettings) return;
+
+    if (frame.w > 1 && frame.h > 1 && r_responds_main(mutableSettings, "setFrame:"))
+        mw_set_rect(mutableSettings, "setFrame:", frame);
+    if (r_responds_main(mutableSettings, "setForeground:"))
+        mw_set_bool(mutableSettings, "setForeground:", foreground);
+    if (foreground && r_responds_main(mutableSettings, "setDeactivationReasons:"))
+        mw_set_int(mutableSettings, "setDeactivationReasons:", 0);
+
+    uint64_t zeroArg = 0;
+    if (r_responds_main(scene, "updateSettings:withTransitionContext:")) {
+        r_msg2_main_raw(scene, "updateSettings:withTransitionContext:",
+                        &mutableSettings, sizeof(mutableSettings),
+                        &zeroArg, sizeof(zeroArg), NULL, 0, NULL, 0);
+    } else if (r_responds_main(scene, "updateSettings:withTransitionContext:completion:")) {
+        r_msg2_main_raw(scene, "updateSettings:withTransitionContext:completion:",
+                        &mutableSettings, sizeof(mutableSettings),
+                        &zeroArg, sizeof(zeroArg), &zeroArg, sizeof(zeroArg), NULL, 0);
+    }
+    mw_release(mutableSettings);
+}
+
+static void mw_wake_scene(uint64_t scene)
+{
+    if (!r_is_objc_ptr(scene)) return;
+    mw_update_scene_settings(scene, (MWCGRect){0, 0, 0, 0}, 0, true);
+}
+
+static bool mw_scene_needs_wake(uint64_t scene)
+{
+    if (!r_is_objc_ptr(scene)) return false;
+    uint64_t settings = mw_msg_retained(scene, "settings");
+    if (!settings) return true;
+    bool foreground = false;
+    if (r_responds_main(settings, "isForeground"))
+        foreground = mw_msg_bool(settings, "isForeground");
+    else if (r_responds_main(settings, "foreground"))
+        foreground = mw_msg_bool(settings, "foreground");
+    bool reasonsZero = true;
+    if (r_responds_main(settings, "deactivationReasons"))
+        reasonsZero = mw_msg_u64(settings, "deactivationReasons") == 0;
+    mw_release(settings);
+    if (!foreground || !reasonsZero) return true;
+    if (r_responds_main(scene, "isValid") && !mw_msg_bool(scene, "isValid")) return false;
+    return false;
+}
+
+static bool mw_scene_frame_and_orientation(uint64_t scene, MWCGRect *frameOut, int *orientationOut)
+{
+    MWCGRect frame = mw_screen_rect();
+    int orientation = 1;
+    uint64_t settings = scene ? mw_msg_retained(scene, "settings") : 0;
+    if (settings) {
+        if (r_responds_main(settings, "interfaceOrientation")) {
+            int64_t o = (int64_t)r_msg2_main(settings, "interfaceOrientation", 0, 0, 0, 0);
+            if (o >= 1 && o <= 4) orientation = (int)o;
+        }
+        if (r_responds_main(settings, "frame")) {
+            MWCGRect got;
+            if (mw_get_rect(settings, "frame", &got) && got.w > 1 && got.h > 1)
+                frame = got;
+        }
+        mw_release(settings);
+    }
+    if (frameOut) *frameOut = frame;
+    if (orientationOut) *orientationOut = orientation;
+    return true;
+}
+
+static uint64_t mw_active_window_scene(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!app) return 0;
+    uint64_t scenes = mw_msg_retained(app, "connectedScenes");
+    if (scenes) {
+        uint64_t arr = mw_collection_array(scenes);
+        mw_release(scenes);
+        if (arr) {
+            int n = mw_collection_count(arr);
+            uint64_t fallback = 0;
+            for (int i = 0; i < n; i++) {
+                uint64_t s = mw_array_object(arr, i);
+                if (!mw_kind_of(s, "UIWindowScene")) continue;
+                if (!fallback) fallback = s;
+                int64_t state = (int64_t)mw_msg_u64(s, "activationState");
+                if (state == 0) { mw_release(arr); return s; }
+            }
+            mw_release(arr);
+            if (fallback) return fallback;
+        }
+    }
+    uint64_t windows = mw_msg_retained(app, "windows");
+    if (windows) {
+        int n = mw_collection_count(windows);
+        for (int i = 0; i < n; i++) {
+            uint64_t w = mw_array_object(windows, i);
+            uint64_t ws = mw_msg_object(w, "windowScene");
+            if (r_is_objc_ptr(ws)) { mw_release(windows); return ws; }
+        }
+        mw_release(windows);
+    }
+    return 0;
+}
+
+static uint64_t mw_screen_reference_view(void)
+{
+    uint64_t iconCtrlCls = r_class("SBIconController");
+    uint64_t ctrl = iconCtrlCls ? r_msg2_main(iconCtrlCls, "sharedInstance", 0, 0, 0, 0) : 0;
+    if (ctrl) {
+        uint64_t mgr = mw_msg_object(ctrl, "iconManager");
+        if (mgr) {
+            uint64_t root = mw_msg_object(mgr, "rootFolderController");
+            if (root) {
+                uint64_t v = mw_msg_object(root, "view");
+                if (r_is_objc_ptr(v)) return mw_retain(v);
+            }
+        }
+    }
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!app) return 0;
+    uint64_t windows = mw_msg_retained(app, "windows");
+    if (!windows) return 0;
+    uint64_t view = 0;
+    int n = mw_collection_count(windows);
+    if (n > 0) view = mw_array_object(windows, 0);
+    if (view) mw_retain(view);
+    mw_release(windows);
+    return view;
+}
+
+static uint64_t mw_new_color(MWColor color)
+{
+    uint64_t cls = r_class("UIColor");
+    if (!cls) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    double r = color.r, g = color.g, b = color.b, a = color.a;
+    return r_msg2_main_raw(alloc, "initWithRed:green:blue:alpha:",
+                           &r, sizeof(r), &g, sizeof(g), &b, sizeof(b), &a, sizeof(a));
+}
+
+static uint64_t mw_new_view_frame(const char *className, MWCGRect frame)
+{
+    uint64_t cls = r_class(className);
+    if (!cls) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    return r_msg2_main_raw(alloc, "initWithFrame:",
+                           &frame, sizeof(frame), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static uint64_t mw_new_window(MWCGRect frame)
+{
+    uint64_t cls = r_class("UIWindow");
+    if (!cls) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    uint64_t windowScene = mw_active_window_scene();
+    if (windowScene && r_responds_main(alloc, "initWithWindowScene:")) {
+        uint64_t w = r_msg2_main(alloc, "initWithWindowScene:", windowScene, 0, 0, 0);
+        if (w) return w;
+    }
+    return r_msg2_main_raw(alloc, "initWithFrame:",
+                           &frame, sizeof(frame), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void mw_theme_defaults(MWTheme *t)
+{
+    memset(t, 0, sizeof(*t));
+    t->closeColor = (MWColor){1.0, 0.38, 0.38, 1.0};
+    t->minColor = (MWColor){1.0, 0.91, 0.38, 1.0};
+    t->maxColor = (MWColor){0.38, 1.0, 0.38, 1.0};
+    t->titleBarColor = (MWColor){0.91, 0.91, 0.91, 1.0};
+    t->titleLabelColor = (MWColor){0.33, 0.33, 0.33, 1.0};
+    t->stretchColor = (MWColor){0.5, 0.5, 0.5, 0.25};
+    t->closeFrame = (MWCGRect){4, 4, 16, 16};
+    t->minFrame = (MWCGRect){28, 4, 16, 16};
+    t->maxFrame = (MWCGRect){52, 4, 16, 16};
+    t->stretchFrame = (MWCGRect){76, 0, 24, 24};
+    t->titleLabelFrame = (MWCGRect){44, 0, 44, 24};
+    t->closeRadius = 8;
+    t->minRadius = 8;
+    t->maxRadius = 8;
+    t->stretchRadius = 5;
+    t->closeRight = false;
+    t->minRight = false;
+    t->maxRight = false;
+    t->stretchRight = true;
+    t->titleBarHeight = 24;
+    t->titleLabelFontSize = 12;
+}
+
+static MWColor mw_theme_color(id dict, MWColor fallback)
+{
+    if (![dict isKindOfClass:NSDictionary.class]) return fallback;
+    NSDictionary *c = ((NSDictionary *)dict)[@"Color"];
+    if (![c isKindOfClass:NSDictionary.class]) return fallback;
+    return (MWColor){
+        [c[@"Red"] doubleValue],
+        [c[@"Green"] doubleValue],
+        [c[@"Blue"] doubleValue],
+        [c[@"Alpha"] doubleValue]
+    };
+}
+
+static MWCGRect mw_theme_frame(id dict, MWCGRect fallback)
+{
+    if (![dict isKindOfClass:NSDictionary.class]) return fallback;
+    NSDictionary *f = ((NSDictionary *)dict)[@"Frame"];
+    if (![f isKindOfClass:NSDictionary.class]) return fallback;
+    CGFloat x = [f[@"X"] doubleValue];
+    CGFloat y = [f[@"Y"] doubleValue];
+    CGFloat w = [f[@"Width"] doubleValue];
+    CGFloat h = [f[@"Height"] doubleValue];
+    if (w < 0 || h < 0) return fallback;
+    return (MWCGRect){x, y, w, h};
+}
+
+static bool mw_springboard_dark_mode(void)
+{
+    uint64_t cls = r_class("UITraitCollection");
+    uint64_t tc = cls ? r_msg2_main(cls, "currentTraitCollection", 0, 0, 0, 0) : 0;
+    if (!tc) return false;
+    return mw_msg_u64(tc, "userInterfaceStyle") == 2;
+}
+
+static void mw_load_theme(MWTheme *t)
+{
+    mw_theme_defaults(t);
+    @autoreleasepool {
+        NSDictionary *theme = [NSDictionary dictionaryWithContentsOfFile:
+            @"/var/mobile/Library/Preferences/com.milkyway.reborn.theme.plist"];
+        if (![theme isKindOfClass:NSDictionary.class]) {
+            theme = [NSDictionary dictionaryWithContentsOfFile:
+                @"/var/mobile/Library/Preferences/com.milkyway.reborn.theme.default.plist"];
+        }
+        if ([theme isKindOfClass:NSDictionary.class]) {
+            id close = theme[@"CloseButton"];
+            id min = theme[@"MinButton"];
+            id max = theme[@"MaxButton"];
+            id stretch = theme[@"StretchButton"];
+            id titleBar = theme[@"TitleBar"];
+            id titleLabel = theme[@"TitleLabel"];
+            t->closeColor = mw_theme_color(close, t->closeColor);
+            t->minColor = mw_theme_color(min, t->minColor);
+            t->maxColor = mw_theme_color(max, t->maxColor);
+            t->titleBarColor = mw_theme_color(titleBar, t->titleBarColor);
+            t->titleLabelColor = mw_theme_color(titleLabel, t->titleLabelColor);
+            t->stretchColor = mw_theme_color(stretch, t->stretchColor);
+            t->closeFrame = mw_theme_frame(close, t->closeFrame);
+            t->minFrame = mw_theme_frame(min, t->minFrame);
+            t->maxFrame = mw_theme_frame(max, t->maxFrame);
+            t->stretchFrame = mw_theme_frame(stretch, t->stretchFrame);
+            t->titleLabelFrame = mw_theme_frame(titleLabel, t->titleLabelFrame);
+            if ([close isKindOfClass:NSDictionary.class]) {
+                t->closeRadius = [close[@"CornerRadius"] doubleValue] > 0 ? [close[@"CornerRadius"] doubleValue] : t->closeRadius;
+                t->closeRight = [close[@"RightAnchor"] boolValue];
+            }
+            if ([min isKindOfClass:NSDictionary.class]) {
+                t->minRadius = [min[@"CornerRadius"] doubleValue] > 0 ? [min[@"CornerRadius"] doubleValue] : t->minRadius;
+                t->minRight = [min[@"RightAnchor"] boolValue];
+            }
+            if ([max isKindOfClass:NSDictionary.class]) {
+                t->maxRadius = [max[@"CornerRadius"] doubleValue] > 0 ? [max[@"CornerRadius"] doubleValue] : t->maxRadius;
+                t->maxRight = [max[@"RightAnchor"] boolValue];
+            }
+            if ([stretch isKindOfClass:NSDictionary.class]) {
+                t->stretchRadius = [stretch[@"CornerRadius"] doubleValue] > 0 ? [stretch[@"CornerRadius"] doubleValue] : t->stretchRadius;
+                t->stretchRight = [stretch[@"RightAnchor"] boolValue];
+            }
+            if ([titleBar isKindOfClass:NSDictionary.class]) {
+                id frameDict = ((NSDictionary *)titleBar)[@"Frame"];
+                if ([frameDict isKindOfClass:NSDictionary.class]) {
+                    double h = [frameDict[@"Height"] doubleValue];
+                    if (h >= 1) t->titleBarHeight = h;
+                }
+            }
+            if ([titleLabel isKindOfClass:NSDictionary.class]) {
+                double fs = [titleLabel[@"FontSize"] doubleValue];
+                if (fs >= 1) t->titleLabelFontSize = fs;
+            }
+        }
+    }
+    if (t->titleBarHeight < 1) t->titleBarHeight = 24;
+    if (t->titleLabelFontSize < 1) t->titleLabelFontSize = 12;
+    if (mw_springboard_dark_mode()) {
+        MWColor tmp = t->titleBarColor;
+        t->titleBarColor = t->titleLabelColor;
+        t->titleLabelColor = tmp;
+    }
+}
+
+static bool mw_scale_mode_for_bundle(const char *bundleID)
+{
+    if (!bundleID || !bundleID[0]) return false;
+    @autoreleasepool {
+        NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:
+            @"/var/mobile/Library/Preferences/com.milkyway.reborn.scalemode.plist"];
+        if (![prefs isKindOfClass:NSDictionary.class]) return false;
+        id val = prefs[@(bundleID)];
+        return [val respondsToSelector:@selector(boolValue)] ? [val boolValue] : false;
+    }
+}
+
+static uint64_t mw_switcher_view_if_visible(void)
+{
+    uint64_t cls = r_class("SBMainSwitcherViewController");
+    if (!cls || !r_responds_main(cls, "sharedInstance")) return 0;
+    uint64_t sw = r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(sw)) return 0;
+    uint64_t view = mw_msg_retained(sw, "view");
+    if (!view) return 0;
+    if (mw_msg_bool(view, "isHidden")) { mw_release(view); return 0; }
+    uint64_t window = mw_msg_retained(view, "window");
+    if (!window) { mw_release(view); return 0; }
+    bool hidden = mw_msg_bool(window, "isHidden");
+    mw_release(window);
+    if (hidden) { mw_release(view); return 0; }
+    return view; // +1
+}
+
+static void mw_dismiss_switcher(void)
+{
+    uint64_t cls = r_class("SBMainSwitcherViewController");
+    if (!cls || !r_responds_main(cls, "sharedInstance")) return;
+    uint64_t sw = r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+    if (!sw) return;
+    const char *sel = "_dismissSwitcherNoninteractivelyToAppLayout:dismissFloatingSwitcher:animated:";
+    if (!r_responds_main(sw, sel)) return;
+    uint64_t layoutCls = r_class("SBAppLayout");
+    if (!layoutCls || !r_responds_main(layoutCls, "homeScreenAppLayout")) return;
+    uint64_t home = r_msg2_main(layoutCls, "homeScreenAppLayout", 0, 0, 0, 0);
+    if (!home) return;
+    r_msg2_main(sw, sel, home, 1, 1, 0);
+}
+
+static bool mw_layout_bundle_and_scene(uint64_t layout, char *bundleOut, size_t bundleCap,
+                                       char *sceneOut, size_t sceneCap)
+{
+    if (!r_is_objc_ptr(layout)) return false;
+    if (bundleOut && bundleCap) bundleOut[0] = '\0';
+    if (sceneOut && sceneCap) sceneOut[0] = '\0';
+
+    uint64_t items = 0;
+    bool releaseItems = false;
+    if (r_responds_main(layout, "allItems")) {
+        items = mw_msg_retained(layout, "allItems");
+        releaseItems = true;
+    }
+    if (!items && r_responds_main(layout, "centerItem")) {
+        uint64_t item = mw_msg_object(layout, "centerItem");
+        if (item) items = mw_retain(item);
+        releaseItems = true;
+    }
+    if (!items) {
+        uint64_t map = 0;
+        if (r_responds_main(layout, "rolesToLayoutItemsMap"))
+            map = mw_msg_object(layout, "rolesToLayoutItemsMap");
+        if (!map) map = r_ivar_value(layout, "_rolesToLayoutItemsMap");
+        if (mw_kind_of(map, "NSDictionary")) {
+            uint64_t vals = mw_msg_retained(map, "allValues");
+            if (vals && mw_collection_count(vals) > 0) {
+                items = mw_retain(mw_array_object(vals, 0));
+                releaseItems = true;
+            }
+            if (vals) mw_release(vals);
+        }
+    }
+    if (!items) return false;
+
+    bool collection = mw_kind_of(items, "NSArray") || mw_kind_of(items, "NSSet");
+    uint64_t array = collection ? mw_collection_array(items) : 0;
+    int n = collection ? mw_collection_count(array) : 1;
+    for (int i = 0; i < n; i++) {
+        uint64_t item = collection ? mw_array_object(array, i) : items;
+        if (!item) continue;
+        if (bundleOut && bundleCap && bundleOut[0] == '\0') {
+            uint64_t bid = mw_msg_object(item, "bundleIdentifier");
+            mw_read_string(bid, bundleOut, bundleCap);
+        }
+        if (sceneOut && sceneCap && sceneOut[0] == '\0') {
+            uint64_t uid = mw_msg_object(item, "uniqueIdentifier");
+            mw_read_string(uid, sceneOut, sceneCap);
+        }
+        if ((!bundleOut || bundleOut[0]) && (!sceneOut || sceneOut[0])) break;
+    }
+    if (array) mw_release(array);
+    if (releaseItems) mw_release(items);
+    return (bundleOut && bundleOut[0] != '\0');
+}
+
+static uint64_t mw_app_layout_from_view(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return 0;
+    uint64_t cur = mw_retain(view);
+    uint64_t found = 0;
+    for (int i = 0; i < 32 && r_is_objc_ptr(cur); i++) {
+        if (r_responds_main(cur, "appLayout")) {
+            uint64_t layout = mw_msg_object(cur, "appLayout");
+            if (r_is_objc_ptr(layout)) { found = layout; break; }
+        }
+        uint64_t parent = mw_msg_retained(cur, "superview");
+        mw_release(cur);
+        if (!parent || parent == cur) { cur = 0; break; }
+        cur = parent;
+    }
+    if (cur) mw_release(cur);
+    return found;
+}
+
+static uint64_t mw_acquire_assertion(int pid)
+{
+    if (pid <= 0) return 0;
+    uint64_t targetCls = r_class("RBSTarget");
+    uint64_t attrCls = r_class("RBSLegacyAttribute");
+    uint64_t assertionCls = r_class("RBSAssertion");
+    uint64_t nsArrayCls = r_class("NSArray");
+    if (!targetCls || !attrCls || !assertionCls || !nsArrayCls) return 0;
+    if (!r_responds_main(targetCls, "targetWithPid:") ||
+        !r_responds_main(attrCls, "attributeWithReason:flags:") ||
+        !r_responds_main(nsArrayCls, "arrayWithObject:")) return 0;
+
+    uint64_t target = r_msg2_main(targetCls, "targetWithPid:",
+                                  (uint64_t)(int64_t)pid, 0, 0, 0);
+    // prevent task suspend, prevent throttle-down, foreground resource
+    // priority, prevent UI throttle-down (43).
+    uint64_t attr = r_msg2_main(attrCls, "attributeWithReason:flags:",
+                                7, 43, 0, 0);
+    uint64_t attrs = r_msg2_main(nsArrayCls, "arrayWithObject:", attr, 0, 0, 0);
+    if (!target || !attr || !attrs) return 0;
+
+    uint64_t alloc = r_msg2_main(assertionCls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    uint64_t explanation = mw_temp_nsstring("MilkyWayReborn keeping app alive");
+    if (!explanation) { mw_release(alloc); return 0; }
+    uint64_t assertion = r_msg2_main(alloc, "initWithExplanation:target:attributes:",
+                                     explanation, target, attrs, 0);
+    r_release(explanation);
+    if (!assertion) return 0;
+    if (!r_responds_main(assertion, "acquireWithError:")) {
+        mw_release(assertion);
+        return 0;
+    }
+    bool acquired = (r_msg2_main(assertion, "acquireWithError:", 0, 0, 0, 0) & 0xff) != 0;
+    if (!acquired) {
+        mw_release(assertion);
+        return 0;
+    }
+    return assertion;
+}
+
+static void mw_resume_app_pid(int pid)
+{
+    if (pid <= 0) return;
+    r_dlsym_call(R_TIMEOUT, "kill", (uint64_t)pid, (uint64_t)SIGCONT,
+                 0, 0, 0, 0, 0, 0);
+}
+
+static uint64_t mw_make_gesture(const char *className, uint64_t target, uint64_t action,
+                                uint64_t view, double minPress)
+{
+    uint64_t cls = r_class(className);
+    if (!cls || !r_is_objc_ptr(view)) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    uint64_t gesture = r_msg2_main(alloc, "initWithTarget:action:",
+                                   target, action, 0, 0);
+    if (!gesture) return 0;
+    if (minPress >= 0 && r_responds_main(gesture, "setMinimumPressDuration:"))
+        mw_set_double(gesture, "setMinimumPressDuration:", minPress);
+    if (r_responds_main(view, "addGestureRecognizer:"))
+        r_msg2_main(view, "addGestureRecognizer:", gesture, 0, 0, 0);
+    return gesture; // +1 from alloc/init
+}
+
+static void mw_remove_gesture(uint64_t view, uint64_t gesture)
+{
+    if (!r_is_objc_ptr(view) || !r_is_objc_ptr(gesture)) return;
+    if (r_responds_main(view, "removeGestureRecognizer:"))
+        r_msg2_main(view, "removeGestureRecognizer:", gesture, 0, 0, 0);
+}
+
+static void mw_layout_window_geometry(MWWindow *win)
+{
+    if (!win || !win->used) return;
+    double titleH = win->titleH > 0 ? win->titleH : 24;
+    if (win->w < 60) win->w = 60;
+    if (win->h < titleH) win->h = titleH;
+
+    mw_set_rect(win->window, "setFrame:", (MWCGRect){win->x, win->y, win->w, win->h});
+    mw_set_rect(win->titleBar, "setFrame:", (MWCGRect){0, 0, win->w, titleH});
+    bool showMain = win->open;
+    mw_set_bool(win->mainView, "setHidden:", !showMain);
+    double mainW = win->w;
+    double mainH = win->h - titleH;
+    if (mainH < 0) mainH = 0;
+    mw_set_rect(win->mainView, "setFrame:", (MWCGRect){0, titleH, mainW, mainH});
+
+    // Title bar subviews follow MilkyWay's autoresizing anchors.
+    double barW = win->w;
+    double delta = barW - MW_TITLE_BAR_WIDTH;
+    if (win->closeView) {
+        double x = win->theme_closeRight ? win->theme_closeFrame.x + delta : win->theme_closeFrame.x;
+        mw_set_rect(win->closeView, "setFrame:",
+                    (MWCGRect){x, win->theme_closeFrame.y, win->theme_closeFrame.w, win->theme_closeFrame.h});
+    }
+    if (win->minView) {
+        double x = win->theme_minRight ? win->theme_minFrame.x + delta : win->theme_minFrame.x;
+        mw_set_rect(win->minView, "setFrame:",
+                    (MWCGRect){x, win->theme_minFrame.y, win->theme_minFrame.w, win->theme_minFrame.h});
+    }
+    if (win->maxView) {
+        double x = win->theme_maxRight ? win->theme_maxFrame.x + delta : win->theme_maxFrame.x;
+        mw_set_rect(win->maxView, "setFrame:",
+                    (MWCGRect){x, win->theme_maxFrame.y, win->theme_maxFrame.w, win->theme_maxFrame.h});
+    }
+    if (win->handle) {
+        double x = win->theme_stretchRight ? win->theme_stretchFrame.x + delta : win->theme_stretchFrame.x;
+        mw_set_rect(win->handle, "setFrame:",
+                    (MWCGRect){x, win->theme_stretchFrame.y, win->theme_stretchFrame.w, win->theme_stretchFrame.h});
+    }
+    if (win->label) {
+        double lx = win->theme_titleLabelFrame.x;
+        double ly = win->theme_titleLabelFrame.y;
+        double lw = fmax(20, barW - lx - 28);
+        double lh = fmax(12, win->theme_titleLabelFrame.h);
+        if (!win->open) { lw = fmax(20, barW - 8); lx = 4; lh = titleH; ly = 0; }
+        mw_set_rect(win->label, "setFrame:", (MWCGRect){lx, ly, lw, lh});
+    }
+
+    if (!showMain || mainH < 1 || !win->container) return;
+
+    MWCGRect cv = mw_screen_rect();
+    int orientation = 1;
+    mw_scene_frame_and_orientation(win->scene, &cv, &orientation);
+    win->orientation = orientation;
+    MWCGRect screen = mw_screen_rect();
+    bool scaleMode = win->scaleMode;
+
+    double contentW = cv.w;
+    double contentH = cv.h;
+    if (orientation > 2) {
+        contentW = cv.h;
+        contentH = cv.w;
+    }
+    if (contentW < 1 || contentH < 1) { contentW = screen.w; contentH = screen.h; }
+
+    if (scaleMode) {
+        MWAffine identity = {1, 0, 0, 1, 0, 0};
+        mw_set_affine(win->container, "setTransform:", identity);
+        mw_set_rect(win->container, "setBounds:", (MWCGRect){0, 0, mainW, mainH});
+        mw_set_point(win->container, "setCenter:", (MWCGPoint){mainW / 2.0, mainH / 2.0});
+        contentW = mainW;
+        contentH = mainH;
+        MWCGRect target = (orientation == 1)
+            ? (MWCGRect){0, 0, mainW, mainH}
+            : (MWCGRect){0, 0, mainH, mainW};
+        mw_update_scene_settings(win->scene, target, orientation, true);
+    } else {
+        double scaleX = mainW / contentW;
+        double scaleY = mainH / contentH;
+        if (scaleX > 0 && scaleY > 0) {
+            MWAffine t = {scaleX, 0, 0, scaleY, 0, 0};
+            mw_set_affine(win->container, "setTransform:", t);
+        }
+        mw_set_rect(win->container, "setBounds:", (MWCGRect){0, 0, contentW, contentH});
+        mw_set_point(win->container, "setCenter:", (MWCGPoint){mainW / 2.0, mainH / 2.0});
+    }
+
+    // Keep host views sized to the container's content bounds.
+    uint64_t subs = mw_msg_retained(win->container, "subviews");
+    if (subs) {
+        int n = mw_collection_count(subs);
+        for (int i = 0; i < n && i < MW_MAX_SUBVIEWS; i++) {
+            uint64_t host = mw_array_object(subs, i);
+            if (!r_is_objc_ptr(host)) continue;
+            mw_set_rect(host, "setFrame:", (MWCGRect){0, 0, contentW, contentH});
+        }
+        mw_release(subs);
+    }
+    if (win->keyboardWindow) {
+        mw_set_rect(win->keyboardWindow, "setFrame:", (MWCGRect){screen.x, screen.y, screen.w, screen.h});
+    }
+}
+
+static void mw_bring_to_front(MWWindow *win)
+{
+    if (!win || !win->used || !win->window) return;
+    // Keep every floating window in the same band just below UIWindowLevelAlert
+    // while choosing a deterministic front order. Distinct levels also work
+    // across separate UIWindows, where layer zPosition alone is not enough.
+    g_windowLevelClock = (g_windowLevelClock + 1) % 900;
+    mw_set_double(win->window, "setWindowLevel:", 1999.0 + (double)g_windowLevelClock * 0.001);
+    uint64_t layer = mw_msg_object(win->window, "layer");
+    if (layer) mw_set_double(layer, "setZPosition:", 1.0);
+}
+
+static bool mw_ptr_in_list(uint64_t ptr, const uint64_t *list, int count)
+{
+    for (int i = 0; i < count; i++) if (list[i] == ptr) return true;
+    return false;
+}
+
+static void mw_remove_canvas_subviews_except(MWWindow *win, const uint64_t *keep, int keepCount)
+{
+    if (!win || !win->container) return;
+    uint64_t subs = mw_msg_retained(win->container, "subviews");
+    if (subs) {
+        int n = mw_collection_count(subs);
+        for (int i = 0; i < n && i < MW_MAX_SUBVIEWS; i++) {
+            uint64_t v = mw_array_object(subs, i);
+            if (!r_is_objc_ptr(v) || mw_ptr_in_list(v, keep, keepCount)) continue;
+            r_msg2_main(v, "removeFromSuperview", 0, 0, 0, 0);
+        }
+        mw_release(subs);
+    }
+    if (win->keyboardWindow) {
+        uint64_t ksubs = mw_msg_retained(win->keyboardWindow, "subviews");
+        if (ksubs) {
+            int n = mw_collection_count(ksubs);
+            for (int i = 0; i < n && i < MW_MAX_SUBVIEWS; i++) {
+                uint64_t v = mw_array_object(ksubs, i);
+                if (r_is_objc_ptr(v)) r_msg2_main(v, "removeFromSuperview", 0, 0, 0, 0);
+            }
+            mw_release(ksubs);
+        }
+    }
+}
+
+static uint64_t mw_remote_symbol(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    uint64_t remoteName = r_alloc_str(name);
+    if (!remoteName) return 0;
+    uint64_t sym = r_dlsym_call(R_TIMEOUT, "dlsym", (uint64_t)-2, remoteName,
+                                0, 0, 0, 0, 0, 0);
+    r_free(remoteName);
+    return sym;
+}
+
+static uint64_t mw_shortcut_item_for_bundle(const char *bundleID, const char *laraID)
+{
+    if (!bundleID || !bundleID[0] || !laraID || !laraID[0]) return 0;
+    if (strlen(bundleID) > 300) return 0;
+    uint64_t cls = r_class("SBSApplicationShortcutItem");
+    if (!cls) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    uint64_t item = r_msg2_main(alloc, "init", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(item)) return 0;
+
+    char type[512];
+    snprintf(type, sizeof(type), "%s%s", MW_SHORTCUT_TYPE_PREFIX, bundleID);
+    uint64_t nsTitle = mw_temp_nsstring("Open in Window");
+    uint64_t nsLara = mw_temp_nsstring(laraID);
+    uint64_t nsType = mw_temp_nsstring(type);
+    if (nsTitle) mw_set_object(item, "setLocalizedTitle:", nsTitle);
+    if (nsLara) mw_set_object(item, "setBundleIdentifierToLaunch:", nsLara);
+    if (nsType) mw_set_object(item, "setType:", nsType);
+    if (nsTitle) r_release(nsTitle);
+    if (nsLara) r_release(nsLara);
+    if (nsType) r_release(nsType);
+    return item; // +1 from alloc/init
+}
+
+static int mw_shortcut_cache_index(uint64_t view)
+{
+    for (int i = 0; i < MW_SHORTCUT_CACHE; i++) {
+        if (g_shortcutSeenViews[i] == view && view) return i;
+    }
+    return -1;
+}
+
+static void mw_shortcut_cache_store(uint64_t view, const char *bundleID)
+{
+    if (!view || !bundleID) return;
+    int idx = mw_shortcut_cache_index(view);
+    if (idx < 0) {
+        idx = g_shortcutSeenNext;
+        g_shortcutSeenNext = (g_shortcutSeenNext + 1) % MW_SHORTCUT_CACHE;
+    }
+    g_shortcutSeenViews[idx] = view;
+    snprintf(g_shortcutSeenBundles[idx], sizeof(g_shortcutSeenBundles[idx]), "%s", bundleID);
+}
+
+static void mw_shortcuts_apply_view(uint64_t view, const char *laraID)
+{
+    if (!r_is_objc_ptr(view) || !g_shortcutHookInstalled || !g_shortcutKey) return;
+
+    char bundle[192] = {0};
+    static const char *bundleSels[] = {
+        "applicationBundleIdentifier",
+        "applicationBundleIdentifierForShortcuts", NULL
+    };
+    for (int i = 0; bundleSels[i] && !bundle[0]; i++) {
+        if (!r_responds_main(view, bundleSels[i])) continue;
+        uint64_t ns = mw_msg_object(view, bundleSels[i]);
+        if (!mw_read_string(ns, bundle, sizeof(bundle))) bundle[0] = '\0';
+    }
+    if (!bundle[0]) return;
+
+    uint64_t assoc = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                  view, g_shortcutKey, 0, 0, 0, 0, 0, 0);
+    int idx = mw_shortcut_cache_index(view);
+    if (idx >= 0 && g_shortcutSeenViews[idx] == view &&
+        strcmp(g_shortcutSeenBundles[idx], bundle) == 0 &&
+        r_is_objc_ptr(assoc)) {
+        return;
+    }
+
+    uint64_t original = 0;
+    if (g_shortcutOriginalIMP) {
+        original = ch_r_call_addr(R_TIMEOUT, g_shortcutOriginalIMP,
+                                  "applicationShortcutItems",
+                                  view, g_shortcutKey, 0, 0, 0, 0, 0, 0);
+    }
+    uint64_t arrCls = r_class("NSMutableArray");
+    uint64_t array = arrCls ? r_msg2_main(arrCls, "new", 0, 0, 0, 0) : 0;
+    if (!array) return;
+    if (r_is_objc_ptr(original) && mw_kind_of(original, "NSArray") &&
+        r_responds_main(array, "addObjectsFromArray:")) {
+        r_msg2_main(array, "addObjectsFromArray:", original, 0, 0, 0);
+    }
+    uint64_t item = mw_shortcut_item_for_bundle(bundle, laraID);
+    if (item) {
+        r_msg2_main(array, "addObject:", item, 0, 0, 0);
+        mw_release(item);
+    }
+    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                 view, g_shortcutKey, array, 1, 0, 0, 0, 0);
+    mw_release(array);
+    mw_shortcut_cache_store(view, bundle);
+}
+
+static bool mw_shortcuts_install(void)
+{
+    if (g_shortcutHookInstalled) return true;
+    uint64_t cls = r_class("SBIconView");
+    if (!cls) return false;
+    uint64_t sel = r_sel("applicationShortcutItems");
+    if (!sel) return false;
+    uint64_t method = r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                                   cls, sel, 0, 0, 0, 0, 0, 0);
+    if (!method) return false;
+    uint64_t getAssoc = mw_remote_symbol("objc_getAssociatedObject");
+    if (!getAssoc) return false;
+    uint64_t previous = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                                     method, getAssoc, 0, 0, 0, 0, 0, 0);
+    if (!previous) return false;
+    g_shortcutMethod = method;
+    g_shortcutOriginalIMP = previous;
+    g_shortcutGetterIMP = getAssoc;
+    g_shortcutKey = sel;
+    g_shortcutHookInstalled = true;
+    g_shortcutMaterialized = false;
+    g_lastShortcutScan = 0;
+    g_lastShortcutFullScan = 0;
+    g_shortcutSeenNext = 0;
+    memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
+    memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+    mw_log("installed home icon shortcut hook");
+    return true;
+}
+
+static void mw_shortcuts_uninstall(void)
+{
+    if (!g_shortcutHookInstalled) return;
+    if (g_shortcutMethod && g_shortcutGetterIMP && g_shortcutOriginalIMP) {
+        uint64_t current = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                                        g_shortcutMethod, 0, 0, 0, 0, 0, 0, 0);
+        if (current == g_shortcutGetterIMP) {
+            r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                         g_shortcutMethod, g_shortcutOriginalIMP, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    g_shortcutHookInstalled = false;
+    g_shortcutMaterialized = false;
+    g_shortcutMethod = 0;
+    g_shortcutOriginalIMP = 0;
+    g_shortcutGetterIMP = 0;
+    g_shortcutKey = 0;
+    g_shortcutSeenNext = 0;
+    memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
+    memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+}
+
+static void mw_shortcuts_scan(double now)
+{
+    if (!g_shortcutHookInstalled) return;
+    if (now - g_lastShortcutScan < 0.5) return;
+    g_lastShortcutScan = now;
+
+    char laraID[192] = {0};
+    @autoreleasepool {
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier;
+        if (bid) [bid getCString:laraID maxLength:sizeof(laraID) encoding:NSUTF8StringEncoding];
+    }
+    if (!laraID[0]) return;
+
+    uint64_t pages[66] = {0};
+    int np = ch_home_page_list_views(pages, 64);
+    uint64_t dock = ch_home_dock_list_view();
+    if (r_is_objc_ptr(dock)) {
+        bool seen = false;
+        for (int i = 0; i < np; i++) if (pages[i] == dock) { seen = true; break; }
+        if (!seen && np < 65) pages[np++] = dock;
+    }
+    bool buildMissing = !g_shortcutMaterialized;
+    uint64_t icons[257];
+    for (int i = 0; i < np; i++) {
+        if (!r_is_objc_ptr(pages[i])) continue;
+        int n = ch_list_view_icon_views(pages[i], icons, 256, buildMissing);
+        for (int j = 0; j < n; j++) mw_shortcuts_apply_view(icons[j], laraID);
+    }
+    if (buildMissing) g_shortcutMaterialized = true;
+
+    if (now - g_lastShortcutFullScan >= 2.0) {
+        g_lastShortcutFullScan = now;
+        uint64_t cls = r_class("SBIconView");
+        if (cls) {
+            uint64_t found[129];
+            int n = sb_collect_views_in_windows_main(cls, found, 128);
+            for (int i = 0; i < n; i++) mw_shortcuts_apply_view(found[i], laraID);
+        }
+    }
+}
+
+static void mw_clear_container_subviews(MWWindow *win)
+{
+    if (!win) return;
+    if (win->container) {
+        uint64_t subs = mw_msg_retained(win->container, "subviews");
+        if (subs) {
+            int n = mw_collection_count(subs);
+            for (int i = 0; i < n && i < MW_MAX_SUBVIEWS; i++) {
+                uint64_t v = mw_array_object(subs, i);
+                if (r_is_objc_ptr(v)) r_msg2_main(v, "removeFromSuperview", 0, 0, 0, 0);
+            }
+            mw_release(subs);
+        }
+    }
+    if (win->keyboardWindow) {
+        uint64_t subs = mw_msg_retained(win->keyboardWindow, "subviews");
+        if (subs) {
+            int n = mw_collection_count(subs);
+            for (int i = 0; i < n && i < MW_MAX_SUBVIEWS; i++) {
+                uint64_t v = mw_array_object(subs, i);
+                if (r_is_objc_ptr(v)) r_msg2_main(v, "removeFromSuperview", 0, 0, 0, 0);
+            }
+            mw_release(subs);
+        }
+    }
+}
+
+static uint64_t mw_layers_to_array(uint64_t raw)
+{
+    if (!r_is_objc_ptr(raw)) return 0;
+    if (mw_kind_of(raw, "NSArray")) return mw_retain(raw);
+    if (raw && r_responds_main(raw, "array")) {
+        uint64_t arr = mw_msg_retained(raw, "array");
+        if (mw_kind_of(arr, "NSArray")) return arr;
+        if (arr) mw_release(arr);
+    }
+    if (raw && r_responds_main(raw, "allObjects")) {
+        uint64_t arr = mw_msg_retained(raw, "allObjects");
+        if (mw_kind_of(arr, "NSArray")) return arr;
+        if (arr) mw_release(arr);
+    }
+    if (raw && r_responds_main(raw, "allLayers")) {
+        uint64_t arr = mw_msg_retained(raw, "allLayers");
+        if (mw_kind_of(arr, "NSArray") || mw_kind_of(arr, "NSSet")) {
+            uint64_t result = mw_collection_array(arr);
+            mw_release(arr);
+            return result;
+        }
+        if (arr) mw_release(arr);
+    }
+    return 0;
+}
+
+static uint64_t mw_make_layer_host_view(uint64_t scene, uint64_t layer,
+                                       bool *externalOut)
+{
+    if (externalOut) *externalOut = false;
+    if (!r_is_objc_ptr(scene) || !r_is_objc_ptr(layer)) return 0;
+
+    bool keyboard = false;
+    if (r_responds_main(layer, "isKeyboardLayer"))
+        keyboard = mw_msg_bool(layer, "isKeyboardLayer");
+    bool external = false;
+    if (!keyboard && r_responds_main(layer, "externalSceneID")) {
+        uint64_t ext = mw_msg_object(layer, "externalSceneID");
+        external = r_is_objc_ptr(ext);
+    }
+
+    const char *clsName = keyboard ? "_UIKeyboardLayerHostView"
+        : (external ? "_UIExternalSceneLayerHostView" : "_UIContextLayerHostView");
+    const char *initSel = keyboard ? "initWithKeyboardLayer:owningScene:"
+        : (external ? "initWithSceneLayer:parentScene:" : "initWithSceneLayer:");
+    uint64_t cls = r_class(clsName);
+    if (!cls) return 0;
+    uint64_t sel = r_sel(initSel);
+    if (!sel) return 0;
+    uint64_t has = r_msg2_main(cls, "instancesRespondToSelector:", sel, 0, 0, 0);
+    if (!(has & 0xff)) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    uint64_t host = 0;
+    if (keyboard || external) {
+        host = r_msg2_main(alloc, initSel, layer, scene, 0, 0);
+    } else {
+        host = r_msg2_main(alloc, initSel, layer, 0, 0, 0);
+    }
+    if (!r_is_objc_ptr(host)) return 0;
+    if (externalOut) *externalOut = keyboard || external;
+    return host; // +1 from alloc/init
+}
+
+static void mw_update_layers(MWWindow *win, bool force)
+{
+    if (!win || !win->used || !win->scene || !win->container) return;
+    if (r_responds_main(win->scene, "contentState")) {
+        int64_t contentState = (int64_t)mw_msg_u64(win->scene, "contentState");
+        if (contentState != 2) {
+            if (win->lastContentStateLogged != (int)contentState) {
+                win->lastContentStateLogged = (int)contentState;
+                mw_log("waiting for contentState %lld for %s", (long long)contentState, win->bundleID);
+            }
+            win->lastLayerCheck = mw_now();
+            return;
+        }
+        win->lastContentStateLogged = 2;
+    }
+    uint64_t lm = mw_msg_retained(win->scene, "layerManager");
+    if (!lm) return;
+    uint64_t rawLayers = mw_msg_retained(lm, "layers");
+    mw_release(lm);
+    if (!rawLayers) return;
+    uint64_t layers = mw_layers_to_array(rawLayers);
+    mw_release(rawLayers);
+    if (!layers || !mw_kind_of(layers, "NSArray")) {
+        if (layers) mw_release(layers);
+        return;
+    }
+    int count = mw_collection_count(layers);
+    if (count > MW_MAX_LAYERS) count = MW_MAX_LAYERS;
+    uint64_t newLayers[MW_MAX_LAYERS] = {0};
+    for (int i = 0; i < count; i++) newLayers[i] = mw_array_object(layers, i);
+    mw_release(layers);
+
+    bool changed = force || count != win->layerCount;
+    for (int i = 0; !changed && i < count; i++) {
+        uint64_t oldLayer = win->layers[i];
+        uint64_t newLayer = newLayers[i];
+        if (newLayer == oldLayer) continue;
+        bool equal = false;
+        if (r_is_objc_ptr(newLayer) && r_is_objc_ptr(oldLayer) &&
+            r_responds_main(newLayer, "isEqual:")) {
+            equal = (r_msg2_main(newLayer, "isEqual:", oldLayer, 0, 0, 0) & 0xff) != 0;
+        }
+        if (!equal) changed = true;
+    }
+    if (!changed) return;
+
+    MWCGRect canvasBounds = {0, 0, 1024, 1366};
+    if (!mw_get_rect(win->container, "bounds", &canvasBounds) ||
+        canvasBounds.w <= 1 || canvasBounds.h <= 1) {
+        MWCGRect screen = mw_screen_rect();
+        canvasBounds = (MWCGRect){0, 0, screen.w, screen.h};
+    }
+
+    // Build and attach new host views first, then remove superseded ones, so
+    // the window never flashes through an empty frame while layers change.
+    uint64_t newHosts[MW_MAX_LAYERS] = {0};
+    int created = 0;
+    for (int i = 0; i < count; i++) {
+        uint64_t layer = newLayers[i];
+        if (!r_is_objc_ptr(layer)) continue;
+        bool external = false;
+        uint64_t host = mw_make_layer_host_view(win->scene, layer, &external);
+        if (!host) continue;
+        mw_set_rect(host, "setFrame:", (MWCGRect){0, 0, canvasBounds.w, canvasBounds.h});
+        mw_set_int(host, "setAutoresizingMask:", 18);
+        r_msg2_main(win->container, "addSubview:", host, 0, 0, 0);
+        if (created < MW_MAX_LAYERS) newHosts[created++] = host;
+    }
+    if (count > 0 && created == 0) {
+        for (int i = 0; i < created; i++) mw_release(newHosts[i]);
+        return;
+    }
+    mw_remove_canvas_subviews_except(win, newHosts, created);
+    for (int i = 0; i < created; i++) mw_release(newHosts[i]);
+    if (!created && win->keyboardWindow)
+        mw_set_bool(win->keyboardWindow, "setHidden:", true);
+    memset(win->layers, 0, sizeof(win->layers));
+    memcpy(win->layers, newLayers, sizeof(uint64_t) * (size_t)count);
+    win->layerCount = count;
+    win->lastLayerCheck = mw_now();
+    if (created > 0)
+        mw_log("published %d host view(s) for %s", created, win->bundleID);
+}
+
+static MWWindow *mw_window_for_bundle(const char *bundleID)
+{
+    if (!bundleID || !bundleID[0]) return NULL;
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        if (g_windows[i].used && strcmp(g_windows[i].bundleID, bundleID) == 0)
+            return &g_windows[i];
+    }
+    return NULL;
+}
+
+static int mw_window_count_internal(void)
+{
+    int n = 0;
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) if (g_windows[i].used) n++;
+    return n;
+}
+
+static void mw_release_window(MWWindow *win, bool sleepScene)
+{
+    if (!win || !win->used) return;
+    if (sleepScene && win->scene) {
+        if (win->scaleMode) {
+            MWCGRect restore = win->sceneOrigFrame;
+            if (restore.w <= 1 || restore.h <= 1) restore = mw_screen_rect();
+            mw_update_scene_settings(win->scene, restore, win->orientation, false);
+        } else {
+            mw_update_scene_settings(win->scene, (MWCGRect){0, 0, 0, 0}, 0, false);
+        }
+    }
+    if (win->assertion) {
+        if (r_responds_main(win->assertion, "invalidate"))
+            r_msg2_main(win->assertion, "invalidate", 0, 0, 0, 0);
+    }
+    if (win->keyboardWindow) {
+        mw_set_bool(win->keyboardWindow, "setHidden:", true);
+    }
+    if (win->window) {
+        mw_set_bool(win->window, "setHidden:", true);
+        if (r_responds_main(win->window, "setWindowScene:")) {
+            uint64_t zeroArg = 0;
+            r_msg2_main_raw(win->window, "setWindowScene:",
+                            &zeroArg, sizeof(zeroArg), NULL, 0, NULL, 0, NULL, 0);
+        }
+    }
+    if (win->panTitle) mw_remove_gesture(win->titleBar, win->panTitle);
+    if (win->panResize) mw_remove_gesture(win->handle, win->panResize);
+    if (win->btnClose) mw_remove_gesture(win->closeView, win->btnClose);
+    if (win->btnMin) mw_remove_gesture(win->minView, win->btnMin);
+    if (win->btnMax) mw_remove_gesture(win->maxView, win->btnMax);
+    if (win->btnHandle) mw_remove_gesture(win->handle, win->btnHandle);
+
+    uint64_t releasables[] = {
+        win->panTitle, win->panResize, win->btnClose, win->btnMin, win->btnMax, win->btnHandle,
+        win->label, win->closeView, win->minView, win->maxView, win->handle,
+        win->titleBar, win->mainView, win->container,
+        win->colClose, win->colMin, win->colMax, win->colTitleBar, win->colTitleLabel,
+        win->colStretch, win->colMain, win->colClear, win->colBorder,
+        win->keyboardWindow, win->assertion, win->referenceView, win->scene, win->window
+    };
+    for (size_t i = 0; i < sizeof(releasables) / sizeof(releasables[0]); i++)
+        mw_release(releasables[i]);
+    memset(win, 0, sizeof(*win));
+}
+
+static void mw_local_forget(void)
+{
+    memset(g_windows, 0, sizeof(g_windows));
+    memset(g_pending, 0, sizeof(g_pending));
+    g_switcherView = 0;
+    g_switcherRecognizer = 0;
+    g_switcherTriggered = false;
+    g_sessionPid = 0;
+    g_sessionGen = 0;
+    g_shortcutHookInstalled = false;
+    g_shortcutMaterialized = false;
+    g_shortcutMethod = 0;
+    g_shortcutOriginalIMP = 0;
+    g_shortcutGetterIMP = 0;
+    g_shortcutKey = 0;
+    g_lastShortcutScan = 0;
+    g_lastShortcutFullScan = 0;
+    g_shortcutSeenNext = 0;
+    memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
+    memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+}
+
+static bool mw_sync_session(void)
+{
+    int pid = remote_call_current_pid();
+    uint64_t gen = remote_call_current_process_generation();
+    if (pid <= 0 || gen == 0) {
+        if (g_sessionGen != 0) mw_local_forget();
+        return false;
+    }
+    if (g_sessionPid != pid || g_sessionGen != gen) {
+        mw_local_forget();
+        g_sessionPid = pid;
+        g_sessionGen = gen;
+    }
+    return true;
+}
+
+static uint64_t mw_scene_container_new(uint64_t scene)
+{
+    if (!r_is_objc_ptr(scene)) return 0;
+    uint64_t cls = r_class("_UISceneLayerHostContainerView");
+    if (!cls) return 0;
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    if (!alloc) return 0;
+    bool hasDebugInit = false;
+    if (r_responds_main(cls, "instancesRespondToSelector:")) {
+        uint64_t debugSel = r_sel("initWithScene:debugDescription:");
+        hasDebugInit = debugSel &&
+            (r_msg2_main(cls, "instancesRespondToSelector:", debugSel, 0, 0, 0) & 0xff) != 0;
+    }
+    if (hasDebugInit) {
+        uint64_t desc = mw_temp_nsstring("MilkyWayReborn");
+        uint64_t obj = desc
+            ? r_msg2_main(alloc, "initWithScene:debugDescription:", scene, desc, 0, 0)
+            : 0;
+        r_release(desc);
+        return obj; // init owns the allocation on failure as well
+    }
+    if (r_responds_main(alloc, "initWithScene:"))
+        return r_msg2_main(alloc, "initWithScene:", scene, 0, 0, 0);
+    mw_release(alloc);
+    return 0;
+}
+
+static int mw_free_window_slot(void)
+{
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) if (!g_windows[i].used) return i;
+    return -1;
+}
+
+static bool mw_create_window(const char *bundleID, const char *sceneID)
+{
+    if (!bundleID || !bundleID[0]) return false;
+    MWWindow *existing = mw_window_for_bundle(bundleID);
+    if (existing) {
+        if (!existing->open) {
+            existing->open = true;
+            existing->x = existing->savedX;
+            existing->y = existing->savedY;
+            existing->w = existing->savedW;
+            existing->h = existing->savedH;
+            mw_layout_window_geometry(existing);
+            mw_update_layers(existing, false);
+        }
+        mw_bring_to_front(existing);
+        existing->lastWake = 0;
+        return true;
+    }
+
+    uint64_t scene = mw_find_scene(bundleID, sceneID);
+    if (!scene) return false;
+    int slot = mw_free_window_slot();
+    if (slot < 0) {
+        mw_log("window limit reached (%d)", MW_MAX_WINDOWS);
+        return false;
+    }
+    mw_retain(scene);
+    uint64_t app = mw_application_for_bundle(bundleID);
+    int pid = mw_app_pid(app);
+
+    MWTheme theme;
+    mw_load_theme(&theme);
+
+    MWWindow *win = &g_windows[slot];
+    memset(win, 0, sizeof(*win));
+    win->used = true;
+    win->slot = slot;
+    snprintf(win->bundleID, sizeof(win->bundleID), "%s", bundleID);
+    if (sceneID && sceneID[0]) snprintf(win->sceneID, sizeof(win->sceneID), "%s", sceneID);
+    uint64_t titleNS = app ? mw_msg_object(app, "displayName") : 0;
+    if (!mw_read_string(titleNS, win->title, sizeof(win->title)) || !win->title[0])
+        snprintf(win->title, sizeof(win->title), "%s", bundleID);
+    win->scene = scene;
+    win->orientation = 1;
+    win->open = true;
+    win->aspectLock = true;
+    win->scaleMode = mw_scale_mode_for_bundle(bundleID);
+    win->titleH = theme.titleBarHeight;
+    win->theme_closeRight = theme.closeRight;
+    // Store the theme metrics in fields that layout needs. The MWWindow
+    // struct keeps them in separate primitives to avoid another nested copy.
+    win->theme_closeFrame = theme.closeFrame;
+    win->theme_minFrame = theme.minFrame;
+    win->theme_maxFrame = theme.maxFrame;
+    win->theme_stretchFrame = theme.stretchFrame;
+    win->theme_titleLabelFrame = theme.titleLabelFrame;
+    win->theme_minRight = theme.minRight;
+    win->theme_maxRight = theme.maxRight;
+    win->theme_stretchRight = theme.stretchRight;
+
+    MWCGRect screen = mw_screen_rect();
+    MWCGRect cv = screen;
+    int orientation = 1;
+    mw_scene_frame_and_orientation(scene, &cv, &orientation);
+    win->orientation = orientation;
+    win->sceneOrigFrame = cv;
+    double initW = (orientation == 1 ? cv.w : cv.h) * 0.5;
+    double initH = (orientation == 1 ? cv.h : cv.w) * 0.5 + theme.titleBarHeight;
+    if (initW < 160) initW = 160;
+    if (initH < theme.titleBarHeight + 80) initH = theme.titleBarHeight + 80;
+    if (initW > screen.w) initW = screen.w;
+    if (initH > screen.h) initH = screen.h;
+    win->x = 0;
+    win->y = 100;
+    if (win->y + initH > screen.h) win->y = fmax(0, screen.h - initH - 20);
+    win->w = initW;
+    win->h = initH;
+    win->ratio = (cv.w > 1) ? (cv.h / cv.w) : 1.5;
+    win->createdAt = mw_now();
+    win->referenceView = mw_screen_reference_view();
+
+    win->colClose = mw_new_color(theme.closeColor);
+    win->colMin = mw_new_color(theme.minColor);
+    win->colMax = mw_new_color(theme.maxColor);
+    win->colTitleBar = mw_new_color(theme.titleBarColor);
+    win->colTitleLabel = mw_new_color(theme.titleLabelColor);
+    win->colStretch = mw_new_color(theme.stretchColor);
+    win->colMain = mw_new_color((MWColor){0.25, 0.25, 0.25, 1.0});
+    win->colClear = mw_new_color((MWColor){0, 0, 0, 0});
+    win->colBorder = mw_new_color((MWColor){0.5, 0.5, 0.5, 1.0});
+
+    win->window = mw_new_window((MWCGRect){win->x, win->y, win->w, win->h});
+    if (!win->window) {
+        mw_log("failed to create window for %s", bundleID);
+        mw_release_window(win, false);
+        return false;
+    }
+    mw_set_bool(win->window, "setHidden:", true);
+    mw_set_object(win->window, "setBackgroundColor:", win->colClear);
+    mw_set_double(win->window, "setWindowLevel:", 1999.0);
+    mw_set_bool(win->window, "setClipsToBounds:", true);
+    mw_set_int(win->window, "setAutoresizingMask:", 0);
+    uint64_t winLayer = mw_msg_object(win->window, "layer");
+    if (winLayer) {
+        mw_set_double(winLayer, "setCornerRadius:", 5.0);
+        mw_set_bool(winLayer, "setMasksToBounds:", true);
+        uint64_t cg = mw_msg_object(win->colBorder, "CGColor");
+        if (cg) {
+            uint64_t colorVal = cg;
+            r_msg2_main_raw(winLayer, "setBorderColor:",
+                            &colorVal, sizeof(colorVal), NULL, 0, NULL, 0, NULL, 0);
+        }
+        mw_set_double(winLayer, "setBorderWidth:", 0.0);
+    }
+
+    double titleH = theme.titleBarHeight;
+    win->mainView = mw_new_view_frame("UIView", (MWCGRect){0, titleH, win->w, win->h - titleH});
+    if (win->mainView) {
+        mw_set_object(win->mainView, "setBackgroundColor:", win->colMain);
+        mw_set_bool(win->mainView, "setClipsToBounds:", true);
+        r_msg2_main(win->window, "addSubview:", win->mainView, 0, 0, 0);
+    }
+
+    win->titleBar = mw_new_view_frame("UIView", (MWCGRect){0, 0, win->w, titleH});
+    if (win->titleBar) {
+        mw_set_object(win->titleBar, "setBackgroundColor:", win->colTitleBar);
+        mw_set_int(win->titleBar, "setAutoresizingMask:", 18);
+    }
+
+    // Title bar controls (order matches MilkyWayReborn).
+    win->handle = mw_new_view_frame("UIView", theme.stretchFrame);
+    if (win->handle) {
+        mw_set_object(win->handle, "setBackgroundColor:", win->colStretch);
+        uint64_t l = mw_msg_object(win->handle, "layer");
+        if (l) {
+            mw_set_double(l, "setCornerRadius:", theme.stretchRadius);
+            mw_set_double(l, "setBorderWidth:", 0.0);
+            uint64_t cg = mw_msg_object(win->colStretch, "CGColor");
+            if (cg) {
+                uint64_t colorVal = cg;
+                r_msg2_main_raw(l, "setBorderColor:",
+                                &colorVal, sizeof(colorVal), NULL, 0, NULL, 0, NULL, 0);
+            }
+        }
+        r_msg2_main(win->titleBar, "addSubview:", win->handle, 0, 0, 0);
+    }
+    win->closeView = mw_new_view_frame("UIView", theme.closeFrame);
+    if (win->closeView) {
+        mw_set_object(win->closeView, "setBackgroundColor:", win->colClose);
+        uint64_t l = mw_msg_object(win->closeView, "layer");
+        if (l) mw_set_double(l, "setCornerRadius:", theme.closeRadius);
+        r_msg2_main(win->titleBar, "addSubview:", win->closeView, 0, 0, 0);
+    }
+    win->maxView = mw_new_view_frame("UIView", theme.maxFrame);
+    if (win->maxView) {
+        mw_set_object(win->maxView, "setBackgroundColor:", win->colMax);
+        uint64_t l = mw_msg_object(win->maxView, "layer");
+        if (l) mw_set_double(l, "setCornerRadius:", theme.maxRadius);
+        r_msg2_main(win->titleBar, "addSubview:", win->maxView, 0, 0, 0);
+    }
+    win->minView = mw_new_view_frame("UIView", theme.minFrame);
+    if (win->minView) {
+        mw_set_object(win->minView, "setBackgroundColor:", win->colMin);
+        uint64_t l = mw_msg_object(win->minView, "layer");
+        if (l) mw_set_double(l, "setCornerRadius:", theme.minRadius);
+        r_msg2_main(win->titleBar, "addSubview:", win->minView, 0, 0, 0);
+    }
+    win->label = mw_new_view_frame("UILabel", theme.titleLabelFrame);
+    if (win->label) {
+        uint64_t nsTitle = mw_temp_nsstring(win->title);
+        if (nsTitle) {
+            mw_set_object(win->label, "setText:", nsTitle);
+            r_release(nsTitle);
+        }
+        mw_set_object(win->label, "setTextColor:", win->colTitleLabel);
+        mw_set_object(win->label, "setBackgroundColor:", win->colClear);
+        uint64_t fontCls = r_class("UIFont");
+        if (fontCls) {
+            double fs = theme.titleLabelFontSize;
+            uint64_t font = r_msg2_main_raw(fontCls, "boldSystemFontOfSize:",
+                &fs, sizeof(fs), NULL, 0, NULL, 0, NULL, 0);
+            if (font) mw_set_object(win->label, "setFont:", font);
+        }
+        r_msg2_main(win->titleBar, "addSubview:", win->label, 0, 0, 0);
+    }
+    if (win->titleBar) r_msg2_main(win->window, "addSubview:", win->titleBar, 0, 0, 0);
+
+    // Use a plain canvas with direct scene-layer host views. This is the
+    // path used by iOS 26/27 floating-app implementations; the older
+    // _UISceneLayerHostContainerView path can produce an empty container
+    // when its layer collection is not a plain NSArray.
+    win->container = mw_new_view_frame("UIView", (MWCGRect){0, 0, screen.w, screen.h});
+    if (!win->container) {
+        mw_log("could not create scene canvas for %s", bundleID);
+        mw_release_window(win, true);
+        return false;
+    }
+    mw_set_object(win->container, "setBackgroundColor:", win->colClear);
+    mw_set_bool(win->container, "setClipsToBounds:", true);
+    mw_set_int(win->container, "setAutoresizingMask:", 0);
+    if (win->mainView) r_msg2_main(win->mainView, "addSubview:", win->container, 0, 0, 0);
+
+    // Gestures: each recognizer has a harmless existing target/action so its
+    // state is tracked even though the action itself does nothing.
+    uint64_t action = r_sel("setNeedsLayout");
+    if (win->titleBar && action) {
+        win->panTitle = mw_make_gesture("UIPanGestureRecognizer", win->titleBar, action, win->titleBar, -1);
+    }
+    if (win->handle && action) {
+        win->panResize = mw_make_gesture("UIPanGestureRecognizer", win->handle, action, win->handle, -1);
+        win->btnHandle = mw_make_gesture("UILongPressGestureRecognizer", win->handle, action, win->handle, 0.5);
+    }
+    if (win->closeView && action)
+        win->btnClose = mw_make_gesture("UILongPressGestureRecognizer", win->closeView, action, win->closeView, 0.0);
+    if (win->minView && action)
+        win->btnMin = mw_make_gesture("UILongPressGestureRecognizer", win->minView, action, win->minView, 0.0);
+    if (win->maxView && action)
+        win->btnMax = mw_make_gesture("UILongPressGestureRecognizer", win->maxView, action, win->maxView, 0.0);
+
+    mw_layout_window_geometry(win);
+    mw_update_layers(win, true);
+    if (win->container) {
+        uint64_t subs = mw_msg_retained(win->container, "subviews");
+        if (subs) {
+            int n = mw_collection_count(subs);
+            for (int i = 0; i < n; i++) {
+                uint64_t h = mw_array_object(subs, i);
+                if (r_is_objc_ptr(h)) mw_set_int(h, "setAutoresizingMask:", 18);
+            }
+            mw_release(subs);
+        }
+    }
+
+    win->assertion = mw_acquire_assertion(pid);
+    if (pid > 0) mw_resume_app_pid(pid);
+    mw_wake_scene(scene);
+    win->lastWake = mw_now();
+    win->lastAppCheck = win->lastWake;
+    win->lastLayerCheck = win->lastWake;
+    win->lastSceneLookup = win->lastWake;
+
+    mw_set_bool(win->window, "setHidden:", false);
+    mw_bring_to_front(win);
+    mw_log("window %d opened bundle=%s title=\"%s\" scene=%s pid=%d frame=%.0f,%.0f %.0fx%.0f",
+           slot, bundleID, win->title,
+           win->sceneID[0] ? win->sceneID : bundleID, pid,
+           win->x, win->y, win->w, win->h);
+    return true;
+}
+
+static bool mw_launch_app_suspended(const char *bundleID)
+{
+    if (!bundleID || !bundleID[0]) return false;
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = appCls ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!app) return false;
+    const char *sel = "launchApplicationWithIdentifier:suspended:";
+    if (!r_responds_main(app, sel)) return false;
+    uint64_t key = mw_temp_nsstring(bundleID);
+    if (!key) return false;
+    r_msg2_main(app, sel, key, 1, 0, 0);
+    r_release(key);
+    return true;
+}
+
+static void mw_remove_pending_for_bundle(const char *bundleID)
+{
+    if (!bundleID) return;
+    for (int i = 0; i < MW_MAX_PENDING; i++) {
+        if (g_pending[i].active && strcmp(g_pending[i].bundleID, bundleID) == 0)
+            memset(&g_pending[i], 0, sizeof(g_pending[i]));
+    }
+}
+
+static void mw_queue_open(const char *bundleID, const char *sceneID)
+{
+    if (!bundleID || !bundleID[0]) return;
+    mw_remove_pending_for_bundle(bundleID);
+    for (int i = 0; i < MW_MAX_PENDING; i++) {
+        if (g_pending[i].active) continue;
+        g_pending[i].active = true;
+        snprintf(g_pending[i].bundleID, sizeof(g_pending[i].bundleID), "%s", bundleID);
+        if (sceneID && sceneID[0])
+            snprintf(g_pending[i].sceneID, sizeof(g_pending[i].sceneID), "%s", sceneID);
+        g_pending[i].deadline = mw_now() + 6.0;
+        g_pending[i].lastAttempt = mw_now();
+        return;
+    }
+}
+
+static void mw_process_pending(double now)
+{
+    for (int i = 0; i < MW_MAX_PENDING; i++) {
+        MWPending *p = &g_pending[i];
+        if (!p->active) continue;
+        if (now > p->deadline) {
+            uint64_t app = mw_application_for_bundle(p->bundleID);
+            uint64_t mgr = mw_scene_manager();
+            mw_log("timed out waiting for scene %s (app=%d mgr=%d mainScene=%d scenes=%d allScenes=%d sceneWithId=%d)",
+                   p->bundleID, r_is_objc_ptr(app), r_is_objc_ptr(mgr),
+                   app && r_responds_main(app, "mainScene"),
+                   app && r_responds_main(app, "scenes"),
+                   mgr && r_responds_main(mgr, "allScenes"),
+                   mgr && r_responds_main(mgr, "sceneWithIdentifier:"));
+            memset(p, 0, sizeof(*p));
+            continue;
+        }
+        if (mw_window_for_bundle(p->bundleID)) {
+            memset(p, 0, sizeof(*p));
+            continue;
+        }
+        if (now - p->lastAttempt < 0.25) continue;
+        p->lastAttempt = now;
+        if (mw_create_window(p->bundleID, p->sceneID[0] ? p->sceneID : NULL)) {
+            memset(p, 0, sizeof(*p));
+        }
+    }
+}
+
+static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
+{
+    if (!win || !win->used || !r_is_objc_ptr(gesture)) return;
+    int64_t state = (int64_t)r_msg2_main(gesture, "state", 0, 0, 0, 0);
+    if (which < 4) {
+        if (state == 1 || state == 2) {
+            if (!win->btnActive[which]) {
+                win->btnActive[which] = true;
+                if (which == 0) { // close
+                    char bundle[192];
+                    snprintf(bundle, sizeof(bundle), "%s", win->bundleID);
+                    mw_release_window(win, true);
+                    mw_remove_pending_for_bundle(bundle);
+                    mw_log("closed %s", bundle);
+                } else if (which == 1) { // minimize
+                    if (win->open) {
+                        win->savedX = win->x; win->savedY = win->y;
+                        win->savedW = win->w; win->savedH = win->h;
+                        win->open = false;
+                        win->w = 100;
+                        win->h = win->titleH;
+                        mw_set_object(win->minView, "setBackgroundColor:", win->colTitleBar);
+                        mw_layout_window_geometry(win);
+                    } else {
+                        win->open = true;
+                        win->x = win->savedX; win->y = win->savedY;
+                        win->w = win->savedW; win->h = win->savedH;
+                        mw_set_object(win->minView, "setBackgroundColor:", win->colMin);
+                        mw_layout_window_geometry(win);
+                        mw_update_layers(win, false);
+                    }
+                    mw_bring_to_front(win);
+                } else if (which == 2) { // maximize
+                    MWCGRect screen = mw_screen_rect();
+                    win->x = screen.x; win->y = screen.y;
+                    win->w = screen.w; win->h = screen.h;
+                    win->open = true;
+                    mw_layout_window_geometry(win);
+                    mw_update_layers(win, false);
+                    mw_bring_to_front(win);
+                } else if (which == 3) { // resize handle long press: toggle aspect + full screen
+                    win->aspectLock = !win->aspectLock;
+                    if (!win->aspectLock) {
+                        mw_set_object(win->handle, "setBackgroundColor:", win->colClear);
+                        uint64_t l = mw_msg_object(win->handle, "layer");
+                        if (l) mw_set_double(l, "setBorderWidth:", 2.0);
+                    } else {
+                        mw_set_object(win->handle, "setBackgroundColor:", win->colStretch);
+                        uint64_t l = mw_msg_object(win->handle, "layer");
+                        if (l) mw_set_double(l, "setBorderWidth:", 0.0);
+                    }
+                    MWCGRect screen = mw_screen_rect();
+                    win->x = screen.x; win->y = screen.y;
+                    win->w = screen.w; win->h = screen.h;
+                    win->open = true;
+                    mw_layout_window_geometry(win);
+                    mw_update_layers(win, false);
+                    mw_bring_to_front(win);
+                }
+            }
+        } else if (state == 0 || state >= 3) {
+            win->btnActive[which] = false;
+        }
+        return;
+    }
+
+    // Pan gestures (4 = title drag, 5 = resize).
+    bool began = (state == 1);
+    bool changed = (state == 2);
+    bool ended = (state == 3 || state == 4 || state == 5);
+    if (which == 4) {
+        if (began) {
+            win->dragActive = true;
+            win->dragStartX = win->x;
+            win->dragStartY = win->y;
+            mw_bring_to_front(win);
+        } else if (changed && win->dragActive) {
+            MWCGPoint t = {0, 0};
+            if (mw_get_point(gesture, "translationInView:", win->referenceView, &t)) {
+                win->x = win->dragStartX + t.x;
+                win->y = win->dragStartY + t.y;
+                mw_layout_window_geometry(win);
+            }
+        } else if (ended) {
+            win->dragActive = false;
+        }
+    } else if (which == 5) {
+        if (began) {
+            win->resizeActive = true;
+            win->resizeStartX = win->x;
+            win->resizeStartY = win->y;
+            win->resizeStartW = win->w;
+            win->resizeStartH = win->h;
+            win->lastResizeTX = 0;
+            win->lastResizeTY = 0;
+            win->lastHandleDown = mw_now();
+            win->handleDragged = false;
+            mw_bring_to_front(win);
+        } else if (changed && win->resizeActive) {
+            MWCGPoint t = {0, 0};
+            if (mw_get_point(gesture, "translationInView:", win->referenceView, &t)) {
+                if (fabs(t.x) > 2.0 || fabs(t.y) > 2.0) win->handleDragged = true;
+                if (fabs(t.x - win->lastResizeTX) < 0.01 &&
+                    fabs(t.y - win->lastResizeTY) < 0.01) return;
+                win->lastResizeTX = t.x;
+                win->lastResizeTY = t.y;
+                double newW = win->resizeStartW + t.x;
+                if (newW < 160) newW = 160;
+                double newH;
+                if (win->aspectLock) {
+                    double contentW = fmax(1, win->resizeStartW);
+                    double contentH = fmax(1, win->resizeStartH - win->titleH);
+                    double ratio = contentH / contentW;
+                    newH = (newW * ratio) + win->titleH;
+                } else {
+                    newH = win->resizeStartH + t.y;
+                }
+                if (newH < win->titleH + 80) newH = win->titleH + 80;
+                win->x = win->resizeStartX;
+                win->y = win->resizeStartY;
+                win->w = newW;
+                win->h = newH;
+                mw_layout_window_geometry(win);
+            }
+        } else if (ended) {
+            win->resizeActive = false;
+        }
+    }
+}
+
+static void mw_tick_window(MWWindow *win, double now)
+{
+    if (!win || !win->used) return;
+    uint64_t scene = win->scene;
+    if (!r_is_objc_ptr(scene)) return;
+
+    // Drop the window if the app exited; give a freshly launched suspended
+    // app a few seconds to finish starting. Also retry the RBS assertion once
+    // the PID becomes visible.
+    if (now - win->lastAppCheck >= 0.5) {
+        win->lastAppCheck = now;
+        uint64_t app = mw_application_for_bundle(win->bundleID);
+        if (app && !win->assertion) {
+            int pid = mw_app_pid(app);
+            if (pid > 0) {
+                win->assertion = mw_acquire_assertion(pid);
+                mw_resume_app_pid(pid);
+            }
+        }
+        bool running = app && mw_app_is_running(app);
+        if (!running && now - win->createdAt > 5.0) {
+            char bundle[192];
+            snprintf(bundle, sizeof(bundle), "%s", win->bundleID);
+            mw_log("app exited: %s", bundle);
+            mw_release_window(win, false);
+            mw_remove_pending_for_bundle(bundle);
+            return;
+        }
+    }
+
+    // Only update scene settings when the scene actually leaves the foreground.
+    // Blindly re-sending updateSettings every tick makes iOS 27 flash/blink the
+    // hosted app content.
+    if (now - win->lastWake >= 0.4) {
+        win->lastWake = now;
+        if (mw_scene_needs_wake(scene)) mw_wake_scene(scene);
+    }
+
+    if (now - win->lastLayerCheck >= 0.25) {
+        win->lastLayerCheck = now;
+        mw_update_layers(win, false);
+    }
+
+    if (win->panTitle) mw_handle_gesture_state(win, win->panTitle, 4);
+    if (!win->used) return;
+    if (win->panResize) mw_handle_gesture_state(win, win->panResize, 5);
+    if (!win->used) return;
+    if (win->btnClose) mw_handle_gesture_state(win, win->btnClose, 0);
+    if (!win->used) return;
+    if (win->btnMin) mw_handle_gesture_state(win, win->btnMin, 1);
+    if (!win->used) return;
+    if (win->btnMax) mw_handle_gesture_state(win, win->btnMax, 2);
+    if (!win->used) return;
+    if (win->btnHandle) mw_handle_gesture_state(win, win->btnHandle, 3);
+}
+
+static void mw_tick_switcher(double now)
+{
+    uint64_t view = mw_switcher_view_if_visible();
+    if (!view) {
+        g_switcherTriggered = false;
+        return;
+    }
+    if (g_switcherView != view) {
+        if (g_switcherView && g_switcherRecognizer)
+            mw_remove_gesture(g_switcherView, g_switcherRecognizer);
+        mw_release(g_switcherRecognizer);
+        mw_release(g_switcherView);
+        g_switcherView = view; // take ownership of the +1 from mw_switcher_view_if_visible
+        g_switcherRecognizer = 0;
+        g_switcherTriggered = false;
+        uint64_t cls = r_class("UILongPressGestureRecognizer");
+        if (cls) {
+            uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+            uint64_t action = r_sel("setNeedsLayout");
+            if (alloc && action) {
+                uint64_t rec = r_msg2_main(alloc, "initWithTarget:action:",
+                                           view, action, 0, 0);
+                if (rec) {
+                    mw_set_double(rec, "setMinimumPressDuration:", 0.45);
+                    mw_set_double(rec, "setAllowableMovement:", 24.0);
+                    mw_set_bool(rec, "setCancelsTouchesInView:", false);
+                    mw_set_bool(rec, "setDelaysTouchesBegan:", false);
+                    mw_set_bool(rec, "setDelaysTouchesEnded:", false);
+                    if (r_responds_main(view, "addGestureRecognizer:"))
+                        r_msg2_main(view, "addGestureRecognizer:", rec, 0, 0, 0);
+                    g_switcherRecognizer = rec;
+                }
+            }
+        }
+    } else {
+        mw_release(view); // already tracking this view
+    }
+
+    if (!g_switcherRecognizer) return;
+    int64_t state = (int64_t)r_msg2_main(g_switcherRecognizer, "state", 0, 0, 0, 0);
+    if (state == 1 || state == 2) {
+        if (g_switcherTriggered) return;
+        g_switcherTriggered = true;
+        MWCGPoint pt = {0, 0};
+        if (!mw_get_point(g_switcherRecognizer, "locationInView:", g_switcherView, &pt)) return;
+        uint64_t event = 0;
+        uint64_t hit = 0;
+        if (r_responds_main(g_switcherView, "hitTest:withEvent:")) {
+            hit = r_msg2_main_raw(g_switcherView, "hitTest:withEvent:",
+                                  &pt, sizeof(pt), &event, sizeof(event), NULL, 0, NULL, 0);
+        }
+        if (!r_is_objc_ptr(hit)) hit = g_switcherView;
+        uint64_t layout = mw_app_layout_from_view(hit);
+        if (!layout) return;
+        char bundle[192] = {0}, sceneID[256] = {0};
+        if (!mw_layout_bundle_and_scene(layout, bundle, sizeof(bundle),
+                                        sceneID, sizeof(sceneID))) return;
+        uint64_t app = mw_application_for_bundle(bundle);
+        if (!app || !mw_app_is_running(app)) {
+            mw_log("switcher app not running: %s", bundle);
+            return;
+        }
+        if (mw_create_window(bundle, sceneID[0] ? sceneID : NULL)) {
+            mw_dismiss_switcher();
+        }
+    } else if (state == 0 || state >= 3) {
+        g_switcherTriggered = false;
+    }
+}
+
+bool mw_start(void)
+{
+    if (!mw_sync_session()) return false;
+    g_started = true;
+    mw_shortcuts_install();
+    mw_log("started (pid=%d windows=%d)", g_sessionPid, mw_window_count_internal());
+    return true;
+}
+
+bool mw_tick(void)
+{
+    if (!g_started) return true;
+    if (!mw_sync_session()) return true;
+    double now = mw_now();
+    mw_process_pending(now);
+    mw_shortcuts_scan(now);
+    mw_tick_switcher(now);
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        if (g_windows[i].used) mw_tick_window(&g_windows[i], now);
+    }
+    return true;
+}
+
+void mw_stop(void)
+{
+    if (!mw_sync_session()) {
+        mw_local_forget();
+        g_started = false;
+        return;
+    }
+    if (g_switcherView && g_switcherRecognizer)
+        mw_remove_gesture(g_switcherView, g_switcherRecognizer);
+    mw_release(g_switcherRecognizer);
+    mw_release(g_switcherView);
+    g_switcherView = 0;
+    g_switcherRecognizer = 0;
+    g_switcherTriggered = false;
+    memset(g_pending, 0, sizeof(g_pending));
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        if (g_windows[i].used) mw_release_window(&g_windows[i], true);
+    }
+    mw_shortcuts_uninstall();
+    g_started = false;
+    mw_log("stopped");
+}
+
+void mw_forget(void)
+{
+    mw_local_forget();
+}
+
+bool mw_open_app(const char *bundleID, const char *sceneID)
+{
+    if (!bundleID || !bundleID[0]) return false;
+    if (!mw_sync_session()) return false;
+    if (mw_window_for_bundle(bundleID)) {
+        mw_bring_to_front(mw_window_for_bundle(bundleID));
+        return true;
+    }
+    uint64_t app = mw_application_for_bundle(bundleID);
+    bool running = app && mw_app_is_running(app);
+    if (running) {
+        if (mw_create_window(bundleID, sceneID)) return true;
+        mw_queue_open(bundleID, sceneID);
+        return true;
+    }
+    if (!mw_launch_app_suspended(bundleID)) return false;
+    mw_queue_open(bundleID, sceneID);
+    return true;
+}
+
+bool mw_close_all_windows(void)
+{
+    if (!mw_sync_session()) return false;
+    memset(g_pending, 0, sizeof(g_pending));
+    for (int i = 0; i < MW_MAX_WINDOWS; i++) {
+        if (g_windows[i].used) mw_release_window(&g_windows[i], true);
+    }
+    return true;
+}
+
+int mw_window_count(void)
+{
+    if (!mw_sync_session()) return 0;
+    return mw_window_count_internal();
+}

@@ -9,6 +9,9 @@ struct LaraLoaderCapabilities: View {
     @State private var failure: String?
     @State private var cylinderSelection: Set<String>
     @State private var cylinderSetting: String
+    @State private var cylinderApplying = false
+    @State private var cylinderApplyGeneration = 0
+    @State private var milkywayFailure: String?
 
     private static let cylinderEffects: [String] = {
         let list: [String] = (cyl_all_effects() as? [String]) ?? []
@@ -31,11 +34,34 @@ struct LaraLoaderCapabilities: View {
         let setting = ordered.isEmpty ? "Cube" : ordered.joined(separator: "\n")
         cylinderSetting = setting
         UserDefaults.standard.set(setting, forKey: "CylinderEffect")
+        UserDefaults.standard.synchronize()
+        scheduleCylinderReapply()
+    }
+
+    private func scheduleCylinderReapply() {
         guard let host = session.host as? LaraTweakHost,
-              host.plugins.cylinder != nil, host.confirmed, !session.applying else { return }
-        Task {
-            do { try await session.reapply() }
-            catch { failure = error.localizedDescription }
+              host.plugins.cylinder != nil else { return }
+        cylinderApplyGeneration += 1
+        if cylinderApplying { return }
+        cylinderApplying = true
+        Task { @MainActor in
+            var appliedGeneration = 0
+            while appliedGeneration != cylinderApplyGeneration {
+                while session.applying {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let target = cylinderApplyGeneration
+                guard let currentHost = session.host as? LaraTweakHost,
+                      currentHost.plugins.cylinder != nil else { break }
+                do {
+                    try await session.reapply()
+                    failure = nil
+                } catch {
+                    failure = error.localizedDescription
+                }
+                appliedGeneration = target
+            }
+            cylinderApplying = false
         }
     }
 
@@ -84,15 +110,45 @@ struct LaraLoaderCapabilities: View {
             setting(.hideLabels, "Home labels")
         }
 
+        LaraCustomTweaksSection()
+
         Section {
             effect("Gravity Lite", enabled: host?.gravity != nil)
+            effect("MilkyWay Reborn", enabled: host?.plugins.milkyway != nil)
             effect("Snow", enabled: host?.plugins.snow != nil)
             effect("IconBounce", enabled: host?.plugins.lift != nil)
             effect("Cylinder", enabled: host?.plugins.cylinder != nil)
         } header: {
             Text("Device Effects")
         } footer: {
-            Text("IconBounce runs continuously on Home. Gravity maps drop and tilt to force and angle.")
+            Text("IconBounce runs continuously on Home. Gravity maps drop and tilt to force and angle. Enable tweaks in the Tweak Loader list; enabled tweaks reapply when RemoteCall initializes.")
+        }
+
+        if host?.plugins.milkyway != nil {
+            Section {
+                LaraMilkyWayAccessory()
+                Button {
+                    milkywayFailure = nil
+                    Task { @MainActor in
+                        do {
+                            try await LaraMilkyWayController.closeAll(manager: mgr)
+                        } catch {
+                            milkywayFailure = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label("Close All Windows", systemImage: "xmark.rectangle")
+                }
+                if let milkywayFailure {
+                    Text(milkywayFailure)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("MilkyWay Reborn")
+            } footer: {
+                Text("Long-press an app card in the App Switcher, or use Open App in Window above.")
+            }
         }
 
         Section {
@@ -106,6 +162,11 @@ struct LaraLoaderCapabilities: View {
             Text("Plays while you swipe between Home Screen pages.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if let failure {
+                Text(failure)
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+            }
         } header: {
             Text("Cylinder")
         } footer: {
@@ -261,6 +322,7 @@ private struct CylinderEffectPicker: View {
                 }
             }
         }
+        .astralSurface()
         .navigationTitle("Cylinder Effect")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -17,6 +17,7 @@ var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
 
 @main
 struct lara: App {
+    @UIApplicationDelegateAdaptor(LaraAppDelegate.self) private var appDelegate
     @StateObject private var mgr = laramgr.shared
     @StateObject private var iconthememgr = IconThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -107,6 +107,7 @@ final class laramgr: ObservableObject {
     private var gravityKeepAliveTimer: DispatchSourceTimer?
     private var gravityKeepAliveActive = false
     private var gravityKeepAliveCompletion: (() -> Void)?
+    private var customTweakBackgroundActivityCount = 0
     var sceneTransitioning: Bool { lifecycleTeardownInFlight }
     
     var sbProc: RemoteCall?
@@ -818,6 +819,9 @@ final class laramgr: ObservableObject {
                     self.completePendingBackgroundCleanup()
                 }
                 completion?(success)
+                if success {
+                    LaraTweakAutoApply.schedule(manager: self)
+                }
             }
         }
     }
@@ -1019,6 +1023,23 @@ final class laramgr: ObservableObject {
         gravityMotionManager.stopDeviceMotionUpdates()
     }
 
+    /// Keeps SpringBoard RemoteCall and KRW alive while a custom tweak's live
+    /// ticker is active in the background. Uses the same silent-audio
+    /// background mode as Gravity's live accelerometer steering.
+    func beginCustomTweakBackgroundActivity() {
+        customTweakBackgroundActivityCount += 1
+    }
+
+    func endCustomTweakBackgroundActivity() {
+        customTweakBackgroundActivityCount = max(0, customTweakBackgroundActivityCount - 1)
+        guard customTweakBackgroundActivityCount == 0,
+              !sceneIsActive, !gravityKeepAliveActive else { return }
+        stopLiveAudioKeepAlive()
+        if rcready || sbProc != nil {
+            handleBackgrounded()
+        }
+    }
+
     private func performBackgroundSuspend(completion: (() -> Void)?) {
         guard dsready, !krwSuspended, !krwSuspendInFlight else {
             completion?()
@@ -1100,6 +1121,13 @@ final class laramgr: ObservableObject {
                 return
             }
         }
+        if customTweakBackgroundActivityCount > 0 && hadRemote &&
+            dsready && !krwSuspended && !krwSuspendInFlight {
+            autoReinitAfterBackground = false
+            startLiveAudioKeepAlive()
+            completion?()
+            return
+        }
 
         let finishBackground = { [weak self] in
             guard let self else {
@@ -1158,6 +1186,10 @@ final class laramgr: ObservableObject {
         if gravityKeepAliveActive {
             endGravityKeepAlive()
             autoReinitAfterBackground = false
+        }
+        if customTweakBackgroundActivityCount > 0 {
+            autoReinitAfterBackground = false
+            if !gravityKeepAliveActive { stopLiveAudioKeepAlive() }
         }
         if lifecycleTeardownInFlight || krwSuspendInFlight {
             // Background cleanup completion will resume KRW and/or reinit.

@@ -43,6 +43,7 @@ extension Entry {
         case "lara.bounce": ("arrow.up.and.down.and.sparkles", Color(red: 0.81, green: 0.34, blue: 0.03))
         case "lara.cylinder": ("cylinder.fill", .purple)
         case "lara.gravity": ("arrow.down.to.line", .pink)
+        case "lara.milkyway": ("macwindow", .teal)
         case "example.ink": ("drop.fill", .blue)
         default: ("slider.horizontal.3", .teal)
         }

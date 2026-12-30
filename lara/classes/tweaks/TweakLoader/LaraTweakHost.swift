@@ -5,6 +5,7 @@ enum LaraEffect: Equatable, Sendable {
     case theme(String, enabled: Bool)
     case gravity(Gravity?)
     case snow(Snow?), iconBounce(Double?), cylinder(Cylinder?)
+    case milkyway(Bool)
 
     struct Snow: Equatable, Sendable, Codable {
         let flakes: Double
@@ -73,6 +74,7 @@ final class LaraTweakHost: TweakHost {
         var snow: LaraEffect.Snow?
         var lift: Double?
         var cylinder: LaraEffect.Cylinder?
+        var milkyway: Bool?
 
         init() {}
 
@@ -87,6 +89,7 @@ final class LaraTweakHost: TweakHost {
             if let rotation = settings[.rotation].flatMap(Double.init) {
                 cylinder = .init(rotation: rotation, reverse: settings[.reverse] == "true")
             }
+            if settings[.milkyway] == "true" { milkyway = true }
         }
     }
 
@@ -143,7 +146,7 @@ final class LaraTweakHost: TweakHost {
         self.runner = runner
         // Reopening offline must not silently drop a pending stop.
         pendingCleanup = Set((defaults.stringArray(forKey: Self.recoveryKey) ?? [])
-            .compactMap(Setting.init(rawValue:))).intersection([.flakes, .bounce, .rotation])
+            .compactMap(Setting.init(rawValue:))).intersection([.flakes, .bounce, .rotation, .milkyway])
         needsRecovery = !pendingCleanup.isEmpty
         if let data = defaults.data(forKey: Self.pluginsKey),
            let saved = try? PropertyListDecoder().decode(Plugins.self, from: data) {
@@ -289,6 +292,14 @@ final class LaraTweakHost: TweakHost {
             (cylinderWillApply && nextGravity != nil) {
             steps.append(Step(key: nil, apply: .gravity(nextGravity), undo: .gravity(gravity)))
         }
+        let nextMilkyway = nextPlugins.milkyway != nil
+        if pendingCleanup.contains(.milkyway) ||
+            (plugins.milkyway != nil) != nextMilkyway ||
+            (newSession && nextMilkyway) {
+            steps.append(Step(key: nil,
+                              apply: .milkyway(nextMilkyway),
+                              undo: .milkyway(plugins.milkyway != nil)))
+        }
 
         guard steps.isEmpty || target != nil else { throw Self.offline }
         let selection = selectedTheme
@@ -327,6 +338,7 @@ final class LaraTweakHost: TweakHost {
                     case .snow: cleanup.insert(.flakes)
                     case .iconBounce: cleanup.insert(.bounce)
                     case .cylinder: cleanup.insert(.rotation)
+                    case .milkyway: cleanup.insert(.milkyway)
                     default: break
                     }
                     errors.append(error.localizedDescription)

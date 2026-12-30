@@ -68,6 +68,14 @@ struct LaraSpringBoard: LaraEffectRunner {
         case .cylinder(let config):
             name = "Cylinder"
             work = { _ in lara_cylinder(config != nil, config?.rotation ?? 0, config?.reverse ?? false) }
+        case .milkyway(let enabled):
+            name = "MilkyWay Reborn"
+            if !enabled { LaraMilkyWayController.stopTicker() }
+            work = { _ in
+                if enabled { return mw_start() }
+                mw_stop()
+                return true
+            }
         case .gravity(let config):
             name = "Gravity Lite"
             let dock = d.bool(forKey: "ch_gravity_dock")
@@ -124,6 +132,9 @@ struct LaraSpringBoard: LaraEffectRunner {
                 throw LoaderError("\(name): \(detail)")
             }
             throw LoaderError("\(name) failed or was partial. Check Astral’s log.")
+        }
+        if case .milkyway(let enabled) = effect, enabled {
+            LaraMilkyWayController.startTicker(manager: mgr)
         }
     }
 }

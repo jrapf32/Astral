@@ -322,7 +322,9 @@ bool lara_cylinder(bool enabled, double rotation, bool reverse) {
     (void)rotation;
     (void)reverse;
     if (!enabled) return cylinder_stop_in_session();
-    NSString *setting = [[NSUserDefaults standardUserDefaults] stringForKey:@"CylinderEffect"];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults synchronize];
+    NSString *setting = [defaults stringForKey:@"CylinderEffect"];
     if (setting.length == 0) setting = @"Cube";
     return cylinder_apply_in_session(setting);
 }

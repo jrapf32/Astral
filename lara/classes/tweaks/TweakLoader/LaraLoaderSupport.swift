@@ -43,7 +43,7 @@ private func chLogTrampoline(_ msg: UnsafePointer<CChar>?) {
 /// and the Tweak Loader. One serial queue prevents overlapping remote calls.
 enum CyanideHomeRuntime {
     private static var didBootstrap = false
-    private static let springBoardQueue = DispatchQueue(
+    static let springBoardQueue = DispatchQueue(
         label: "com.roooot.lara.springboard-ops", qos: .userInitiated)
 
     static func bootstrap() {
@@ -60,6 +60,21 @@ enum CyanideHomeRuntime {
         }
         ch_remote_set_session(proc)
         return true
+    }
+
+
+    /// Runs one live-tweak tick on the serial SpringBoard queue. Returns nil
+    /// when no session is available or a lifecycle drain is in progress, so a
+    /// ticker can keep waiting instead of treating that as a tweak failure.
+    static func runLiveTick(_ mgr: laramgr, work: @escaping (RemoteCall) -> Bool) -> Bool? {
+        bootstrap()
+        guard mgr.rcready, let proc = mgr.sbProc, !proc.isBroken else { return nil }
+        guard ch_remote_begin_operation() else { return nil }
+        defer { ch_remote_end_operation() }
+        guard mgr.rcready, mgr.sbProc === proc, !proc.isBroken else { return nil }
+        ch_remote_set_session(proc)
+        let ok = work(proc)
+        return ok && !proc.isBroken
     }
 
     static func runSpringBoardWithSession(_ mgr: laramgr, name: String,
@@ -107,9 +122,12 @@ enum CyanideHomeRuntime {
             }
             ch_remote_set_session(proc)
             laraDiskDiag.log("\(name) start")
+            let previousMode = ch_r_settle_get_mode()
+            if previousMode != 2 { ch_r_settle_set_mode(2) }
             name.withCString { ch_r_perf_begin($0) }
             let workOK = work(proc)
             name.withCString { ch_r_perf_end($0) }
+            if previousMode != 2 { ch_r_settle_set_mode(previousMode) }
             laraDiskDiag.log("\(name) end workOK=\(workOK) broken=\(proc.isBroken)")
             let broken = proc.isBroken
             let err = broken ? proc.lastError : nil

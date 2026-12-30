@@ -96,7 +96,7 @@ private enum Sheet: Identifiable {
             .frame(maxWidth: 1120)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
+        .astralSurface()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if session.hasUnappliedChanges {
                 applyBar
@@ -402,6 +402,7 @@ private enum Sheet: Identifiable {
                 }
                 controls()
             }
+            .astralSurface()
             .environment(\.defaultMinListRowHeight, 48)
             .navigationTitle("Host Controls")
             .navigationBarTitleDisplayMode(.inline)

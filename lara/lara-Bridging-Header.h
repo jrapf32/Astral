@@ -22,6 +22,7 @@
 #import "screentime.h"
 #import "classes/cyanide_home/CHome.h"
 #import "classes/TweakLoader.h"
+#import "classes/tweaks/TweakLoader/Plugins/MilkyWayTweak.h"
 #import "classes/cyanide_status/cylinder.h"
 #import "classes/cyanide_status/cylinder_recorder.h"
 

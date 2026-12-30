@@ -1,0 +1,64 @@
+import Foundation
+
+enum LaraMilkyWayShortcut {
+    static let prefix = "com.astral.milkyway.open."
+
+    static func target(from type: String) -> String? {
+        guard type.hasPrefix(prefix) else { return nil }
+        let bundle = String(type.dropFirst(prefix.count))
+        return bundle.isEmpty ? nil : bundle
+    }
+}
+
+/// Runtime hooks for the built-in MilkyWay Reborn TweakLoader plugin.
+/// The floating windows, scene hosting, gestures and host views live in
+/// `MilkyWayTweak.m`; this controller owns the live ticker and actions.
+@MainActor
+enum LaraMilkyWayController {
+    static let tweakID = "lara.milkyway"
+    static let name = "MilkyWay Reborn"
+
+    static func startTicker(manager: laramgr) {
+        LaraTweakRuntime.shared.start(
+            id: tweakID,
+            name: name,
+            interval: 1.0 / 60.0,
+            background: true,
+            manager: manager
+        ) { _ in
+            mw_tick()
+        }
+    }
+
+    static func stopTicker() {
+        LaraTweakRuntime.shared.stop(id: tweakID)
+    }
+
+    static func openApp(_ bundle: String, manager: laramgr) async throws {
+        let trimmed = bundle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LoaderError("Enter an app bundle ID first.") }
+        try await run(manager: manager, name: "MilkyWay · Open App") { _ in
+            trimmed.withCString { mw_open_app($0, nil) }
+        }
+    }
+
+    static func closeAll(manager: laramgr) async throws {
+        try await run(manager: manager, name: "MilkyWay · Close All") { _ in
+            mw_close_all_windows()
+        }
+    }
+
+    private static func run(manager: laramgr, name: String,
+                            work: @escaping (RemoteCall) -> Bool) async throws {
+        let ok = await withCheckedContinuation { continuation in
+            CyanideHomeRuntime.runSpringBoardWithSession(manager, name: name, work: work) {
+                continuation.resume(returning: $0)
+            }
+        }
+        guard ok else {
+            let detail = manager.rcLastError
+            throw LoaderError((detail?.isEmpty == false ? detail : nil)
+                ?? "\(name) failed. Check Astral’s log.")
+        }
+    }
+}

@@ -112,6 +112,7 @@ Astral uses DarkSword on supported earlier releases and Terminus on supported iO
 - Cylinder effect authors include Beta382, cylgom, gertab, JGTweaks, KnifeOfPi, Qaanol, r_idn, rweichler, supermamon, and ViktorX11.
 - [ossieandco](https://github.com/Ping-2o/lara-f2/pull/238) contributed the approach for matching Cylinder Live animations to scrolling.
 - [Lua](https://www.lua.org) is developed by Lua.org, PUC-Rio.
+- [akusio](https://github.com/akusio) and [34306](https://github.com/34306) created MilkyWay2 and [MilkyWayReborn](https://github.com/34306/MilkyWayReborn), adapted for Astral’s floating windows.
 
 ## License
 
