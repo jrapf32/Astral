@@ -1,6 +1,18 @@
 import UIKit
 
 final class LaraAppDelegate: NSObject, UIApplicationDelegate {
+    static func cleanupKernelAccessForExit() {
+        _ = ds_suspend_kernel_access()
+        _ = ds_deinit()
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        // Never let the process exit while the Terminus socket carrier still
+        // has its fake receive queue installed; closing that socket panics in
+        // sbflush().
+        LaraAppDelegate.cleanupKernelAccessForExit()
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,

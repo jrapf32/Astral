@@ -129,9 +129,7 @@ struct AstralApp: App {
             .onChange(of: scenephase, perform: handleScenePhase)
             .onReceive(NotificationCenter.default.publisher(
                 for: UIApplication.willTerminateNotification)) { _ in
-                if mgr.dsready {
-                    _ = ds_deinit()
-                }
+                LaraAppDelegate.cleanupKernelAccessForExit()
             }
             .onChange(of: mgr.sbxready) { ready in
                 if ready {
