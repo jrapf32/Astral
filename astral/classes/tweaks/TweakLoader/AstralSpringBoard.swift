@@ -83,7 +83,7 @@ struct LaraSpringBoard: LaraEffectRunner {
             }
         case .gravity(let config):
             name = "Gravity Lite"
-            let dock = d.bool(forKey: "ch_gravity_dock")
+            let dock = d.object(forKey: "ch_gravity_dock") as? Bool ?? true
             let rotation = d.object(forKey: "ch_gravity_rotation") as? Bool ?? true
             let bounce = number("ch_gravity_bounce", 0.25), friction = number("ch_gravity_friction", 0.1)
             let resistance = number("ch_gravity_resistance"), angular = number("ch_gravity_angular")

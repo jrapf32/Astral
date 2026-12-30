@@ -41,7 +41,9 @@ typedef struct {
     double right;
 } GL_UIEdgeInsets;
 
-static uint64_t s_gravity_ptrs[8];
+// Up to 64 collected pages, a separately resolved current page and the Dock.
+enum { GL_GROUP_CAP = 66 };
+static uint64_t s_gravity_ptrs[GL_GROUP_CAP];
 static volatile int s_gravity_ptr_count = 0;
 static volatile bool s_gravity_animation_active = false;
 static double s_gravity_magnitude = 1.0;
@@ -687,9 +689,9 @@ static int gl_restore_live_items(uint64_t items, uint64_t parents, uint64_t fram
             continue;
         }
 
-        if (r_responds_main(item, "setAutoresizingMask:"))
-            r_msg2_main(item, "setAutoresizingMask:", 0, 0, 0, 0);
-        r_msg2_main(parent, "addSubview:", item, 0, 0, 0);
+        // In-place icons retain their original stacking order and layout mask.
+        if (gl_safe_msg(item, "superview", 0, 0, 0, 0) != parent)
+            r_msg2_main(parent, "addSubview:", item, 0, 0, 0);
         gl_set_rect(item, "setFrame:", frame);
         restored++;
     }
@@ -1459,7 +1461,7 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
         gl_set_double(gravity, "setMagnitude:", 3.0);
         r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
         int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
-        if (n < 8) {
+        if (n < GL_GROUP_CAP) {
             s_gravity_ptrs[n] = gravity;
             __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
         }
@@ -1719,7 +1721,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_set_double(gravity, "setMagnitude:", config.magnitude);
         if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, gravity);
         int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
-        if (n < 8) {
+        if (n < GL_GROUP_CAP) {
             s_gravity_ptrs[n] = gravity;
             __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
         }
@@ -1863,23 +1865,14 @@ static bool gl_build_group_in_place(uint64_t groups,
         return false;
     }
 
-    // Host snapshots directly inside the SBIconListView layer. Cylinder
-    // animates the page layers and per-icon sublayers, so this keeps Gravity
-    // items inside the same page hierarchy and lets Cylinder animate them
-    // together with the real icons. Hide only the real icon views instead of
-    // hiding the whole list view, otherwise the snapshots would disappear with
-    // it and Cylinder would only animate invisible views.
+    // Animate each real view once. A page relayout can unhide a source
+    // underneath a snapshot, leaving two visible copies of the same icon.
     uint64_t host = listView;
-    uint64_t snapshots = gl_new_remote("NSMutableArray");
-    uint64_t hiddenIcons = gl_new_remote("NSMutableArray");
     uint64_t liveItems = gl_new_remote("NSMutableArray");
     uint64_t liveParents = gl_new_remote("NSMutableArray");
     uint64_t liveFrames = gl_new_remote("NSMutableArray");
-    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(hiddenIcons) ||
-        !r_is_objc_ptr(liveItems) || !r_is_objc_ptr(liveParents) ||
+    if (!r_is_objc_ptr(liveItems) || !r_is_objc_ptr(liveParents) ||
         !r_is_objc_ptr(liveFrames)) {
-        if (snapshots) gl_release(snapshots);
-        if (hiddenIcons) gl_release(hiddenIcons);
         if (liveItems) gl_release(liveItems);
         if (liveParents) gl_release(liveParents);
         if (liveFrames) gl_release(liveFrames);
@@ -1889,27 +1882,26 @@ static bool gl_build_group_in_place(uint64_t groups,
     gl_set_double(listView, "setAlpha:", 1.0);
 
     int added = 0;
-    uint64_t tapSel = r_sel("performTap");
-    if (!tapSel) tapSel = r_sel("_handleTap");
-    int largeItemCount = gl_collect_large_item_views(listView,
-                                                     iconViewCls,
-                                                     listView,
-                                                     pageBounds,
-                                                     iconViews,
-                                                     iconCount,
-                                                     ICON_CAP);
-    largeItemCount += gl_collect_sibling_widget_views(listView,
-                                                      iconViewCls,
-                                                      listView,
-                                                      pageBounds,
-                                                      iconViews,
-                                                      iconCount + largeItemCount,
-                                                      ICON_CAP);
+    int largeItemCount = 0;
+    if (!isDock) {
+        largeItemCount = gl_collect_large_item_views(listView,
+                                                         iconViewCls,
+                                                         listView,
+                                                         pageBounds,
+                                                         iconViews,
+                                                         iconCount,
+                                                         ICON_CAP);
+        largeItemCount += gl_collect_sibling_widget_views(listView,
+                                                          iconViewCls,
+                                                          listView,
+                                                          pageBounds,
+                                                          iconViews,
+                                                          iconCount + largeItemCount,
+                                                          ICON_CAP);
+    }
     int itemCount = iconCount + largeItemCount;
     if (itemCount <= 0) {
         ch_logf("[GRAVITY] live: no SBIconViews or widgets on this page\n");
-        gl_release(snapshots);
-        gl_release(hiddenIcons);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -1917,7 +1909,7 @@ static bool gl_build_group_in_place(uint64_t groups,
     }
     for (int i = 0; i < itemCount; i++) {
         uint64_t icon = iconViews[i];
-        if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
+        if (!r_is_objc_ptr(icon) || gl_ptr_seen(icon, iconViews, i) || gl_view_is_hidden(icon)) continue;
         bool isIcon = r_is_objc_ptr(iconViewCls) &&
             (r_msg2_main(icon, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
@@ -1936,70 +1928,22 @@ static bool gl_build_group_in_place(uint64_t groups,
         }
         bool widgetItem = !isDock &&
             (gl_view_is_widget(icon) || frame.w >= 88.0 || frame.h >= 88.0);
-        if (widgetItem) {
-            // Widget snapshots are blank on iOS 26/27 (remote WidgetKit
-            // layer). Keep the live widget view in the page hierarchy and use
-            // it directly as the physics item.
-            uint64_t frameValue = gl_value_with_rect(originalFrame);
-            if (!r_is_objc_ptr(frameValue)) continue;
-            if (r_responds_main(icon, "setTranslatesAutoresizingMaskIntoConstraints:"))
-                gl_set_bool(icon, "setTranslatesAutoresizingMaskIntoConstraints:", true);
-            gl_reset_transform(icon);
-            gl_set_bool(icon, "setHidden:", false);
-            gl_set_double(icon, "setAlpha:", 1.0);
-            gl_array_add(liveItems, icon);
-            gl_array_add(liveParents, parent);
-            gl_array_add(liveFrames, frameValue);
-            if (parent != host) r_msg2_main(host, "addSubview:", icon, 0, 0, 0);
+        if (!widgetItem && !isIcon) continue;
+        if (!widgetItem && !isDock && parent != host) continue;
+        uint64_t frameValue = gl_value_with_rect(originalFrame);
+        if (!r_is_objc_ptr(frameValue)) continue;
+        gl_array_add(liveItems, icon);
+        gl_array_add(liveParents, parent);
+        gl_array_add(liveFrames, frameValue);
+        // Nested Dock icons and widgets need coordinates in the animator's view.
+        if (parent != host) {
+            r_msg2_main(host, "addSubview:", icon, 0, 0, 0);
             gl_set_rect(icon, "setFrame:", frame);
-            gl_array_add(snapshots, icon);
-            added++;
-            continue;
         }
-        if (!isIcon || parent != listView) continue;
-        GL_CGRect iconFrame;
-        if (!gl_get_rect(icon, "frame", &iconFrame) || !gl_rect_valid(iconFrame) ||
-            !gl_rect_overlaps_bounds(iconFrame, pageBounds)) {
-            continue;
-        }
-        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, iconFrame, true, false);
-        if (!r_is_objc_ptr(snapshot)) continue;
-        char snapBundle[192] = {0};
-        if (gl_bundle_for_icon_view(icon, snapBundle, sizeof(snapBundle))) {
-            uint64_t ns = r_nsstr_retained(snapBundle);
-            if (r_is_objc_ptr(ns)) {
-                if (r_responds_main(snapshot, "setAccessibilityIdentifier:"))
-                    r_msg2_main(snapshot, "setAccessibilityIdentifier:", ns, 0, 0, 0);
-                gl_release(ns);
-            }
-        }
-        gl_set_bool(snapshot, "setUserInteractionEnabled:", true);
-        if (tapSel && r_responds_main(icon, "performTap")) {
-            uint64_t grCls = r_class("UITapGestureRecognizer");
-            uint64_t gr = grCls ? r_msg2_main(grCls, "alloc", 0, 0, 0, 0) : 0;
-            if (gr) {
-                gr = r_msg2_main(gr, "initWithTarget:action:", icon, tapSel, 0, 0);
-                if (r_is_objc_ptr(gr)) {
-                    r_msg2_main(snapshot, "addGestureRecognizer:", gr, 0, 0, 0);
-                    r_release(gr);
-                }
-            }
-        }
-        r_msg2_main(host, "addSubview:", snapshot, 0, 0, 0);
-        gl_array_add(snapshots, snapshot);
-        // Fully hide the source icons so Cylinder opacity animations on the
-        // real icon layers cannot make duplicates visible during a swipe.
-        gl_set_double(icon, "setAlpha:", 0.0);
-        gl_set_bool(icon, "setHidden:", true);
-        gl_array_add(hiddenIcons, icon);
         added++;
     }
     if (added <= 0) {
-        ch_logf("[GRAVITY] live: no snapshots created in page\n");
-        gl_restore_hidden_icons(hiddenIcons);
-        gl_restore_live_items(liveItems, liveParents, liveFrames);
-        gl_release(snapshots);
-        gl_release(hiddenIcons);
+        ch_logf("[GRAVITY] live: no visible items on page\n");
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -2008,16 +1952,8 @@ static bool gl_build_group_in_place(uint64_t groups,
 
     uint64_t animator = gl_animator_for_reference_view(host);
     if (!r_is_objc_ptr(animator)) {
-        gl_restore_hidden_icons(hiddenIcons);
-        uint64_t n = gl_array_count(snapshots);
-        for (uint64_t i = 0; i < n; i++) {
-            uint64_t snap = gl_array_object(snapshots, i);
-            if (r_is_objc_ptr(snap)) r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
-        }
         gl_restore_live_items(liveItems, liveParents, liveFrames);
         gl_layout_list_view(listView);
-        gl_release(snapshots);
-        gl_release(hiddenIcons);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -2025,7 +1961,16 @@ static bool gl_build_group_in_place(uint64_t groups,
     }
 
     uint64_t pendingBehaviors = gl_new_remote("NSMutableArray");
-    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
+    if (!r_is_objc_ptr(pendingBehaviors)) {
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_layout_list_view(listView);
+        gl_release(animator);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
+        return false;
+    }
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", liveItems);
     if (r_is_objc_ptr(collision)) {
         gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", false);
         if (r_responds_main(collision, "setCollisionMode:"))
@@ -2045,7 +1990,7 @@ static bool gl_build_group_in_place(uint64_t groups,
         if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, collision);
         gl_release(collision);
     }
-    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", snapshots);
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", liveItems);
     if (r_is_objc_ptr(itemBehavior)) {
         gl_set_double(itemBehavior, "setElasticity:", config.bounce);
         gl_set_double(itemBehavior, "setFriction:", config.friction);
@@ -2054,10 +1999,10 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
         gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
         if (config.allowsRotation && r_responds_main(itemBehavior, "addAngularVelocity:forItem:")) {
-            uint64_t n = gl_array_count(snapshots);
+            uint64_t n = gl_array_count(liveItems);
             if (n > 256) n = 256;
             for (uint64_t i = 0; i < n; i++) {
-                uint64_t item = gl_array_object(snapshots, i);
+                uint64_t item = gl_array_object(liveItems, i);
                 if (!r_is_objc_ptr(item)) continue;
                 double spin = 0.65 + 0.07 * (double)(i % 6);
                 if ((i & 1) != 0) spin = -spin;
@@ -2069,16 +2014,11 @@ static bool gl_build_group_in_place(uint64_t groups,
         if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, itemBehavior);
         gl_release(itemBehavior);
     }
-    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", snapshots);
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", liveItems);
     if (r_is_objc_ptr(gravity)) {
         gl_set_double(gravity, "setAngle:", M_PI_2);
         gl_set_double(gravity, "setMagnitude:", config.magnitude);
         if (r_is_objc_ptr(pendingBehaviors)) gl_array_add(pendingBehaviors, gravity);
-        int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
-        if (n < 8) {
-            s_gravity_ptrs[n] = gravity;
-            __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
-        }
         gl_release(gravity);
     }
 
@@ -2086,28 +2026,25 @@ static bool gl_build_group_in_place(uint64_t groups,
     if (r_is_objc_ptr(group)) {
         gl_dict_set(group, "animator", animator);
         gl_dict_set(group, "pendingBehaviors", pendingBehaviors);
-        gl_dict_set(group, "icons", snapshots);
-        gl_dict_set(group, "snapshots", snapshots);
-        gl_dict_set(group, "copySnapshots", snapshots);
-        gl_dict_set(group, "hiddenIcons", hiddenIcons);
+        gl_dict_set(group, "icons", liveItems);
+        gl_dict_set(group, "snapshots", liveItems);
         gl_dict_set(group, "liveItems", liveItems);
         gl_dict_set(group, "liveParents", liveParents);
         gl_dict_set(group, "liveFrames", liveFrames);
         gl_dict_set(group, "listView", listView);
         gl_array_add(groups, group);
+        if (r_is_objc_ptr(gravity) && r_is_objc_ptr(pendingBehaviors)) {
+            int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
+            if (n < GL_GROUP_CAP) {
+                s_gravity_ptrs[n] = gravity;
+                __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
+            }
+        }
         gl_release(group);
     } else {
-        gl_restore_hidden_icons(hiddenIcons);
-        uint64_t n = gl_array_count(snapshots);
-        for (uint64_t i = 0; i < n; i++) {
-            uint64_t snap = gl_array_object(snapshots, i);
-            if (r_is_objc_ptr(snap)) r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
-        }
         gl_restore_live_items(liveItems, liveParents, liveFrames);
         gl_layout_list_view(listView);
         gl_release(animator);
-        gl_release(snapshots);
-        gl_release(hiddenIcons);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -2118,8 +2055,6 @@ static bool gl_build_group_in_place(uint64_t groups,
     ch_logf("[GRAVITY] Captured %s live: %d item(s), %d extra widget(s) page=%0.f×%.0f pt, pending physics\n",
            isDock ? "dock" : "home screen", added, largeItemCount, pageBounds.w, pageBounds.h);
     gl_release(animator);
-    gl_release(snapshots);
-    gl_release(hiddenIcons);
     gl_release(liveItems);
     gl_release(liveParents);
     gl_release(liveFrames);
@@ -2160,7 +2095,7 @@ static bool gl_gravity_stop_inner(void)
 
     uint64_t groups = gl_dict_get(state, "groups");
     uint64_t count = gl_array_count(groups);
-    if (count > 64) count = 64;
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
     int restoredIcons = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint64_t group = gl_array_object(groups, i);
@@ -2257,7 +2192,7 @@ bool ch_gravity_start_pending(void)
     if (!r_is_objc_ptr(state)) return false;
     uint64_t groups = gl_dict_get(state, "groups");
     uint64_t count = gl_array_count(groups);
-    if (count > 64) count = 64;
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
     int started = 0;
     uint32_t oldSettle = r_settle_us(0);
     for (uint64_t i = 0; i < count; i++) {
@@ -2442,7 +2377,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         if (homeCount > 0) {
             homeListResolved = true;
             if (!homeCaptureLogged) {
-                ch_logf("[GRAVITY] Capturing home screen icon snapshots (%d page(s))...\n", homeCount);
+                ch_logf("[GRAVITY] Capturing home screen icons (%d page(s))...\n", homeCount);
                 homeCaptureLogged = true;
             }
             int capturedPages = 0;
@@ -2506,7 +2441,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         if (!r_is_objc_ptr(dockListView))
             dockListView = gl_dock_list_view_for_path(ctrl, mgr, false);
         if (r_is_objc_ptr(dockListView)) {
-            ch_logf("[GRAVITY] Capturing dock icon snapshots...\n");
+            ch_logf("[GRAVITY] Capturing dock icons...\n");
             if (gl_build_group(groups, dockListView, iconViewCls, config, true, false)) {
                 built++;
                 dockBuilt = true;
@@ -2560,7 +2495,7 @@ bool ch_gravity_explosion(double force)
 
     uint64_t groups = gl_dict_get(state, "groups");
     uint64_t count = gl_array_count(groups);
-    if (count > 64) count = 64;
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
 
     int pulses = 0;
     for (uint64_t i = 0; i < count; i++) {
@@ -2618,7 +2553,7 @@ bool ch_gravity_live_active(void)
     if (!r_is_objc_ptr(state)) return false;
     uint64_t groups = gl_dict_get(state, "groups");
     uint64_t count = gl_array_count(groups);
-    if (count > 64) count = 64;
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
     for (uint64_t i = 0; i < count; i++) {
         uint64_t group = gl_array_object(groups, i);
         if (!r_is_objc_ptr(group)) continue;
