@@ -94,7 +94,7 @@ struct LaraLoaderCapabilities: View {
             if mgr.sceneTransitioning || mgr.rcrunning {
                 ProgressView("Reconnecting…")
             } else if broken {
-                Text("Open Astral’s first tab (wrench icon), tap Respring, then Initialize RemoteCall before applying again.")
+                Text("Respring is unavailable because it can cause a kernel panic.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if !ready {

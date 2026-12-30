@@ -82,9 +82,7 @@ struct ToolsView: View {
             }
             
             Section {
-                Button("Respring") {
-                    mgr.respring()
-                }
+                RespringUnavailableNotice()
                 
                 HStack {
                     Text("ourproc: ")

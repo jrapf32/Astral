@@ -10,6 +10,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @State private var confirmPanic = false
     @Environment(\.colorScheme) private var scheme
     @AppStorage("astral.accent") private var homeAccent = "Violet"
     private var homeTint: Color { AstralPalette.color(homeAccent) }
@@ -245,16 +246,18 @@ struct ContentView: View {
 
     private var ActionsSection: some View {
         Section {
-            Button(action: {
-                mgr.respring()
-            }) {
-                Label("Respring", systemImage: "arrow.clockwise")
-            }
+            RespringUnavailableNotice()
 
             Button(role: .destructive, action: {
-                mgr.panic()
+                confirmPanic = true
             }) {
                 Label("Panic", systemImage: "exclamationmark.triangle")
+            }
+            .alert("Trigger a kernel panic?", isPresented: $confirmPanic) {
+                Button("Cancel", role: .cancel) {}
+                Button("Trigger Panic", role: .destructive) { mgr.panic() }
+            } message: {
+                Text("This deliberately crashes the system. Unsaved work may be lost.")
             }
 
             if isdebugged() {
@@ -441,7 +444,7 @@ private struct ExploitStatusCard: View {
         }
         if isIOS16() {
             lines.append("iOS 16 tip: Open Control Center after tapping Initialize RemoteCall. This significantly improves the success rate and speed.")
-            lines.append("If initialization fails after about 2 minutes, respring, relaunch Astral, and try again.")
+            lines.append("If initialization fails after about 2 minutes, close and reopen Astral.")
         }
         return lines.joined(separator: "\n\n")
     }

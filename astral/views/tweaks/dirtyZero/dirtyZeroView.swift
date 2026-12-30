@@ -19,9 +19,7 @@ struct dirtyZeroView: View {
                     Button("Apply Tweaks", action: {
                         applyTweaks()
                     })
-                    Button("Respring", action: {
-                        mgr.respring()
-                    })
+                    RespringUnavailableNotice()
                     Toggle("Enable Risky Tweaks", isOn: $enableRiskyTweaks)
                 }
                 
@@ -56,9 +54,7 @@ struct dirtyZeroView: View {
             }
         }
         
-        Alertinator.shared.alert(title: "Attempted to apply all tweaks!", body: "Please respring your device to see any changes. Zeroing files with DarkSword is finicky, so you may have to apply multiple times!", actionLabel: "Respring", action: {
-            mgr.respring()
-        })
+        Alertinator.shared.alert(title: "Attempted to apply all tweaks!", body: "Changes may appear after your next restart.")
     }
 }
 

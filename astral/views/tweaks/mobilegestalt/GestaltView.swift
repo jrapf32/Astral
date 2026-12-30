@@ -439,7 +439,7 @@ struct GestaltView: View {
             let result = mgr.lara_overwritefile(target: mgCurrentPath, data: mgData, fallback_vfs: false)
             
             if result.ok {
-                Alertinator.shared.alert(title: "Successfully applied MobileGestalt!", body: "Respring to see any changes", actionLabel: "Respring", action: { mgr.respring() })
+                Alertinator.shared.alert(title: "Successfully applied MobileGestalt!", body: "Changes may appear after your next restart.")
             } else {
                 throw "Overwrite failed: \(result.message)"
             }

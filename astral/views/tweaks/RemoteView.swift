@@ -320,11 +320,7 @@ struct RemoteView: View {
             }
             
             Section {
-                Button {
-                    _ = mgr.rccall(name: "exit", args: [0], timeout: 100)
-                } label: {
-                    Text("Respring")
-                }
+                RespringUnavailableNotice()
             } header: {
                 Text("Tools")
             }

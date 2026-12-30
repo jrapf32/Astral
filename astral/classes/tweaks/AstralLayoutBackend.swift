@@ -108,9 +108,7 @@ enum AstralLayoutBackend {
         if report.errors.isEmpty {
             Alertinator.shared.alert(
                 title: report.title,
-                body: report.message + "\n\nRespring to refresh the Home Screen.",
-                actionLabel: "Respring",
-                action: { mgr.respring() }
+                body: report.message + "\n\nChanges may appear after your next restart."
             )
         } else {
             Alertinator.shared.alert(title: report.title, body: report.message)

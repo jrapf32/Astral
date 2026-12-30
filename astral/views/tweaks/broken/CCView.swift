@@ -15,7 +15,7 @@ struct CCView: View {
                 } header: {
                     Text("RespringCC")
                 } footer: {
-                    Text("Uses Astral's respring helper.")
+                    Text("Respring is disabled due to reported kernel panics.")
                 }
             }
             .navigationTitle("Control Center")

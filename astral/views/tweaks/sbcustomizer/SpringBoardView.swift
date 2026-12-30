@@ -258,7 +258,7 @@ struct SpringBoardView: View {
         if failed {
             Alertinator.shared.alert(title: "Changes incomplete", body: "One or more settings could not be applied. Review the log before trying again.")
         } else {
-            Alertinator.shared.alert(title: "Success!", body: "Respring to see changes.", actionLabel: "Respring", action: { mgr.respring() })
+            Alertinator.shared.alert(title: "Success!", body: "Changes may appear after your next restart.")
         }
     }
     

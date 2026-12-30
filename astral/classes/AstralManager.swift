@@ -88,7 +88,6 @@ final class laramgr: ObservableObject {
     @Published var sbxrunning: Bool = false
     @Published var rcready: Bool = false
     @Published var rcfailed: Bool = false
-    @Published var showrespring: Bool = false
     
     @Published var showLogs: Bool = false
     private let cleanupQueue = DispatchQueue(label: "com.roooot.lara.cleanup")
@@ -231,10 +230,6 @@ final class laramgr: ObservableObject {
             globallogger.log("writing to read-only memory at kernel base")
             ds_kwrite64(kernbase, 0xDEADBEEF)
         }
-    }
-    
-    func respring() {
-        showrespring = true
     }
     
     func vfsinit(completion: ((Bool) -> Void)? = nil) {

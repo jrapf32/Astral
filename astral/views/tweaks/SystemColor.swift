@@ -198,7 +198,7 @@ struct SystemColor: View {
                         }
                     }
                 } footer: {
-                    Text("[Respring](https://roooot.dev/respring.html) to apply. \n")
+                    Text("Changes may appear after your next restart. \n")
                     + Text(status)
                 }
                 

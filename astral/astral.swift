@@ -95,13 +95,6 @@ struct AstralApp: App {
             .tint(AstralPalette.color(accent))
             .preferredColorScheme(theme == "System" ? nil : (theme == "Light" ? .light : .dark))
             .environmentObject(mgr)
-            .overlay {
-                if mgr.showrespring {
-                    respringview()
-                        .brightness(-1.0)
-                        .ignoresSafeArea()
-                }
-            }
             .sheet(isPresented: Binding(
                 get: { logsdisplaymode == .toolbar && mgr.showLogs },
                 set: { mgr.showLogs = $0 }

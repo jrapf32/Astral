@@ -30,7 +30,6 @@ struct CardView: View {
     @State private var currentcardnum = ""
     @State private var pendingnumcard: carditem?
     @State private var pendingrestorecard: carditem?
-    @State private var promptforrespring = false
 
     private static let cardfiles = [
         "cardBackground@2x.png",
@@ -206,23 +205,10 @@ struct CardView: View {
             set: { presented in
                 if !presented {
                     status = nil
-                    promptforrespring = false
                 }
             }
         )) {
-            if promptforrespring {
-                Button("Respring") {
-                    status = nil
-                    promptforrespring = false
-                    mgr.respring()
-                }
-                Button("Later", role: .cancel) {
-                    status = nil
-                    promptforrespring = false
-                }
-            } else {
-                Button("OK") { status = nil }
-            }
+            Button("OK") { status = nil }
         } message: {
             Text(status ?? "")
         }
@@ -440,8 +426,7 @@ struct CardView: View {
         backupifneeded(card: card)
         if writeprefersbx(path: card.imgpath, data: data) {
             clearcache(for: card)
-            promptforrespring = true
-            status = "Card updated. Respring now?"
+            status = "Card updated. Changes may appear after your next restart."
         } else {
             status = "Failed to overwrite card"
         }
@@ -468,8 +453,7 @@ struct CardView: View {
         }
         if writeprefersbx(path: card.imgpath, data: data) {
             clearcache(for: card)
-            promptforrespring = true
-            status = "Restored card image. Respring now?"
+            status = "Restored card image. Changes may appear after your next restart."
         } else {
             status = "Restore failed"
         }
