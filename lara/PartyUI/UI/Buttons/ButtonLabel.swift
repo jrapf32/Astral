@@ -26,7 +26,7 @@ public struct ButtonLabel: View {
                     .scaledToFit()
                     .frame(width: 22, height: 22)
             } else {
-                Image(systemName: icon)
+                AstralMenuIcon(symbol: icon)
             }
             Text(text)
         }

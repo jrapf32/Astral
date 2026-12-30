@@ -11,10 +11,17 @@ struct TweaksView: View {
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
     @ObservedObject var mgr: laramgr
     @State private var query = ""
+    @SceneStorage("astral.search.customize") private var pendingSearch = ""
     @AppStorage("lara.appearance.favorites.v1") private var savedFavorites = ""
     @State private var managingFavorites = false
 
     private var favorites: AppearanceFavorites { AppearanceFavorites(savedFavorites) }
+
+    private func acceptSearch() {
+        guard !pendingSearch.isEmpty else { return }
+        query = pendingSearch
+        pendingSearch = ""
+    }
 
     private func toggleFavorite(_ page: AppearancePage) {
         var updated = favorites
@@ -56,7 +63,7 @@ struct TweaksView: View {
                         }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
-                        NavigationLink("Manage Tweaks", destination: LaraLoaderScreen())
+                        NavigationLink(destination: LaraLoaderScreen()) { AstralRow("Manage Tweaks", "slider.horizontal.3") }
                             .accessibilityIdentifier("tweakLoader")
                     }
                     deviceTools.disabled(!mgr.dsready)
@@ -64,6 +71,9 @@ struct TweaksView: View {
             }
             .astralSurface()
             .navigationTitle("Customize")
+            .onAppear { acceptSearch() }
+            .onChange(of: pendingSearch) { _ in acceptSearch() }
+            .astralSearch()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Search customization settings")
             .sheet(isPresented: $managingFavorites) {
@@ -76,6 +86,7 @@ struct TweaksView: View {
                                     toggleFavorite(page)
                                 } label: {
                                     HStack {
+                                        AstralMenuIcon(symbol: page.menuSymbol)
                                         Text(page.rawValue).foregroundStyle(.primary)
                                         Spacer()
                                         Image(systemName: selected ? "star.fill" : "star")
@@ -131,6 +142,7 @@ struct TweaksView: View {
             NavigationLink {
                 destination(for: page)
             } label: {
+                AstralMenuIcon(symbol: page.menuSymbol)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(page.rawValue)
                     if !detail.isEmpty {
@@ -174,58 +186,75 @@ struct TweaksView: View {
 
     @ViewBuilder private var deviceTools: some View {
                 Section(header: HeaderLabel(text: "SpringBoard", icon: "house")) {
-                    NavigationLink("RemoteCall Customizer", destination: RemoteView(mgr: mgr))
+                    NavigationLink(destination: RemoteView(mgr: mgr)) { AstralRow("RemoteCall Customizer", "rectangle.3.group") }
                         .disabled(!mgr.rcready)
-                    NavigationLink("Liquid Glass", destination: LiquidGlassView())
+                    NavigationLink(destination: LiquidGlassView()) { AstralRow("Liquid Glass", "drop.fill") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink("SpringBoard Customizer", destination: SpringBoardView(mgr: mgr))
+                    NavigationLink(destination: SpringBoardView(mgr: mgr)) { AstralRow("SpringBoard Customizer", "house.fill") }
                         .disabled(!mgr.vfsready)
                 }
                 
                 Section(header: HeaderLabel(text: "Lock Screen", icon: "lock")) {
-                    NavigationLink("Passcode Theme", destination: PasscodeView(mgr: mgr))
+                    NavigationLink(destination: PasscodeView(mgr: mgr)) { AstralRow("Passcode Theme", "lock.fill") }
                         .disabled(!mgr.sbxready)
                 }
                 
                 Section(header: HeaderLabel(text: "Apps", icon: "app")) {
-                    NavigationLink("Card Overwrite", destination: CardView())
+                    NavigationLink(destination: CardView()) { AstralRow("Card Overwrite", "creditcard.fill") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink("App Decrypt", destination: DecryptView())
+                    NavigationLink(destination: DecryptView()) { AstralRow("App Decrypt", "app.fill") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink("3 App Bypass", destination: AppsView())
+                    NavigationLink(destination: AppsView()) { AstralRow("3 App Bypass", "square.stack.3d.up.fill") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink("Unblacklist", destination: WhitelistView())
+                    NavigationLink(destination: WhitelistView()) { AstralRow("Unblacklist", "checkmark.shield.fill") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink("JIT Enabler", destination: JitView())
+                    NavigationLink(destination: JitView()) { AstralRow("JIT Enabler", "bolt.fill") }
                         .disabled(!mgr.sbxready)
                 }
                 
                 Section(header: HeaderLabel(text: "User Interface", icon: "eye")) {
-                    NavigationLink("dirtyZero", destination: dirtyZeroView())
+                    NavigationLink(destination: dirtyZeroView()) { AstralRow("dirtyZero", "sparkles") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink("Show Hidden Icons", destination: ShowHiddenIconsView(mgr: mgr))
+                    NavigationLink(destination: ShowHiddenIconsView(mgr: mgr)) { AstralRow("Show Hidden Icons", "eye.fill") }
                         .disabled(!mgr.sbxready && !mgr.vfsready)
-                    NavigationLink("MobileGestalt", destination: GestaltView(mgr: mgr))
+                    NavigationLink(destination: GestaltView(mgr: mgr)) { AstralRow("MobileGestalt", "iphone") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink("Font Overwrite", destination: FontPicker(mgr: mgr))
+                    NavigationLink(destination: FontPicker(mgr: mgr)) { AstralRow("Font Overwrite", "textformat") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink("SystemColor Patcher", destination: SystemColor(mgr: mgr))
+                    NavigationLink(destination: SystemColor(mgr: mgr)) { AstralRow("SystemColor Patcher", "paintpalette.fill") }
                         .disabled(!mgr.sbxready || !mgr.vfsready)
                 }
                 
                 Section(header: HeaderLabel(text: "System", icon: "gear")) {
-                    NavigationLink("VarClean", destination: VarCleanView())
+                    NavigationLink(destination: VarCleanView()) { AstralRow("VarClean", "trash.fill") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink("Custom Overwrite", destination: CustomView(mgr: mgr))
+                    NavigationLink(destination: CustomView(mgr: mgr)) { AstralRow("Custom Overwrite", "doc.fill") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink("OTA Updates", destination: OTAView(mgr: mgr))
-                    NavigationLink("Screen Time", destination: ScreenTimeView(mgr: mgr))
+                    NavigationLink(destination: OTAView(mgr: mgr)) { AstralRow("OTA Updates", "arrow.down.circle.fill") }
+                    NavigationLink(destination: ScreenTimeView(mgr: mgr)) { AstralRow("Screen Time", "hourglass") }
                 }
                 
                 Section(header: HeaderLabel(text: "Broken", icon: "exclamationmark.triangle.fill")) {
-                    NavigationLink("DarkBoard", destination: DarkBoardExploreView(previewOnly: true))
+                    NavigationLink(destination: DarkBoardExploreView(previewOnly: true)) { AstralRow("DarkBoard", "moon.stars.fill") }
                 }
                 
-                NavigationLink("Extra Tools", destination: ToolsView())
+                NavigationLink(destination: ToolsView()) { AstralRow("Extra Tools", "wrench.and.screwdriver.fill") }
+    }
+}
+
+extension AppearancePage {
+    var menuSymbol: String {
+        switch self {
+        case .darkBoard: return "moon.stars.fill"
+        case .preview: return "wand.and.stars"
+        case .loader: return "slider.horizontal.3"
+        case .glass: return "drop.fill"
+        case .springboard: return "house.fill"
+        case .passcode: return "lock.fill"
+        case .remote: return "rectangle.3.group"
+        case .icons: return "eye.fill"
+        case .fonts: return "textformat"
+        case .colors: return "paintpalette.fill"
+        }
     }
 }

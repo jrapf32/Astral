@@ -73,6 +73,7 @@ struct ContentView: View {
             }
             .astralSurface()
             .navigationTitle("Astral")
+            .astralSearch()
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let notice = dashboardNotice {
                     AstralDashboardBanner(text: notice.text) { dashboardNotice = nil }

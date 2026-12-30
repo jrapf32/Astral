@@ -30,6 +30,7 @@ struct LogsView: View {
             .environment(\.defaultMinListRowHeight, plain ? 0 : 44)
             .astralSurface()
             .navigationTitle("Logs")
+            .astralSearch()
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if let url = Self.logsURL, FileManager.default.fileExists(atPath: url.path) {

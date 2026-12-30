@@ -89,14 +89,14 @@ struct SettingsView: View {
                 }
                 
                 Section {
-                    Picker("Appearance", selection: $theme) {
+                    Picker("Appearance", selection: $theme.astralFeedback()) {
                         ForEach(["System", "Light", "Dark", "OLED Black"], id: \.self) { option in
                             Text(option).tag(option)
                         }
                     }
                     .tint(AstralPalette.color(accent))
                     .id(accent)
-                    AstralSwatches(selection: $accent)
+                    AstralSwatches(selection: $accent.astralFeedback())
                 } header: {
                     Label("Personalization", systemImage: "paintpalette.fill")
                 }
@@ -246,9 +246,9 @@ struct SettingsView: View {
                     } label: {
                         AstralRow("Haptics", "waveform")
                     }
-                    NavigationLink("Local Diagnostics") { DiagnosticsSummary() }
-                    Toggle("Disable Log Dividers", isOn: $loggerNoBS)
-                    Picker("Logs Display", selection: $selectedlogdisplaymode) {
+                    NavigationLink { DiagnosticsSummary() } label: { AstralRow("Local Diagnostics", "chart.bar.fill") }
+                    Toggle("Disable Log Dividers", isOn: $loggerNoBS.astralFeedback())
+                    Picker("Logs Display", selection: $selectedlogdisplaymode.astralFeedback()) {
                         ForEach(logsdisplaymode.allCases, id: \.self) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
@@ -257,14 +257,14 @@ struct SettingsView: View {
                 }
                 
                 Section(header: HeaderLabel(text: "File Manager", icon: "folder"), footer: Text("Display Mode lets you change the way app folders get displayed in the file manager.")) {
-                    Picker("Display Mode", selection: $selectedFMAppsDisplayMode) {
+                    Picker("Display Mode", selection: $selectedFMAppsDisplayMode.astralFeedback()) {
                         ForEach(fmAppsDisplayMode.allCases, id: \.self) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
                     }
                     .pickerStyle(.menu)
-                    Toggle("Recursive Search in File Manager", isOn: $fmRecursiveSearch)
-                    Toggle("Show File Manager in Tabs", isOn: $showFMInTabs)
+                    Toggle("Recursive Search in File Manager", isOn: $fmRecursiveSearch.astralFeedback())
+                    Toggle("Show File Manager in Tabs", isOn: $showFMInTabs.astralFeedback())
                 }
                 
                 #if !DISABLE_REMOTECALL
@@ -326,6 +326,7 @@ struct SettingsView: View {
             }
             .astralSurface()
             .navigationTitle("Settings")
+            .astralSearch()
             .fileImporter(isPresented: $showkcacheimport, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
@@ -502,6 +503,7 @@ private struct AstralIconPicker: View {
             }
             do {
                 try await UIApplication.shared.setAlternateIconName(icon.alternateName)
+                Haptic.shared.feedback(.settings)
             } catch {
                 failure = error.localizedDescription
             }
@@ -560,7 +562,6 @@ private struct AstralSwatches: View {
 struct AstralRow: View {
     let title: String
     let symbol: String
-    @AppStorage("astral.accent") private var accent = "Violet"
     let detail: String?
 
     init(_ title: String, _ symbol: String, detail: String? = nil) {
@@ -571,12 +572,7 @@ struct AstralRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(AstralPalette.color(accent).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityHidden(true)
+            AstralMenuIcon(symbol: symbol)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).fontWeight(.medium)
                 if let detail {
@@ -589,6 +585,8 @@ struct AstralRow: View {
 }
 
 private struct AstralSurface: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
     @Environment(\.colorScheme) private var scheme
     @AppStorage("astral.theme") private var theme = "System"
     @AppStorage("astral.accent") private var accent = "Violet"
@@ -610,9 +608,254 @@ private struct AstralSurface: ViewModifier {
             }
             .accentColor(tint)
             .tint(tint)
+            .opacity(reduceMotion || arrived ? 1 : 0.84)
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { arrived = true }
+            }
+            .onDisappear { arrived = false }
     }
 }
 
 extension View {
     func astralSurface() -> some View { modifier(AstralSurface()) }
+}
+
+extension Binding where Value: Equatable {
+    @MainActor func astralFeedback() -> Binding<Value> {
+        Binding(get: { self.wrappedValue }, set: { newValue in
+            guard self.wrappedValue != newValue else { return }
+            self.wrappedValue = newValue
+            Task { @MainActor in Haptic.shared.feedback(.settings) }
+        })
+    }
+}
+
+struct AstralMenuIcon: View {
+    let symbol: String
+    @AppStorage("astral.accent") private var accent = "Violet"
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 34, height: 34)
+            .background(AstralPalette.color(accent).gradient,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AstralTabKey: EnvironmentKey {
+    static var defaultValue: Binding<taboptions>? { nil }
+}
+
+private struct AstralSearchPresentedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var astralSearchPresented: Bool {
+        get { self[AstralSearchPresentedKey.self] }
+        set { self[AstralSearchPresentedKey.self] = newValue }
+    }
+
+    var astralTab: Binding<taboptions>? {
+        get { self[AstralTabKey.self] }
+        set { self[AstralTabKey.self] = newValue }
+    }
+}
+
+private struct AstralSearchButton: ViewModifier {
+    @State private var showing = false
+    @Environment(\.astralSearchPresented) private var alreadySearching
+    @Environment(\.astralTab) private var tab
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if !alreadySearching {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showing = true } label: {
+                        Label("Search Astral", systemImage: "magnifyingglass")
+                    }
+                    .keyboardShortcut("k", modifiers: .command)
+                }
+            }
+        }
+        .sheet(isPresented: $showing) {
+            AstralSearchPanel().environment(\.astralTab, tab).environment(\.astralSearchPresented, true)
+        }
+    }
+}
+
+extension View {
+    func astralSearch() -> some View { modifier(AstralSearchButton()) }
+}
+
+private struct AstralSearchPanel: View {
+    @SceneStorage("astral.search.customize") private var pendingSearch = ""
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.astralTab) private var tab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("lara.appearance.preview.v1") private var saved = Data()
+    @AppStorage("showFMInTabs") private var filesVisible = true
+    @State private var query = ""
+    @State private var icon = AstralIcon.current
+    @State private var showCredits = false
+    @State private var showLogs = false
+
+    private enum Page: String, CaseIterable, Identifiable {
+        case device = "Device Information", storage = "Astral Storage"
+        case studio = "Astral Studio", library = "Saved Layouts"
+        case appearance = "Appearance & Accent", icons = "App Icon", feedback = "Haptics"
+        case credits = "Developers & Credits", diagnostics = "Local Diagnostics"
+        case logs = "Logs", files = "Files", settings = "Settings", home = "Home", customize = "Customize"
+
+        var id: String { rawValue }
+        var info: (symbol: String, keywords: String) {
+            switch self {
+            case .device: return ("info.circle.fill", "phone model hardware software ios build cpu cores memory ram uptime storage")
+            case .storage: return ("internaldrive.fill", "disk space capacity free files cache documents data size")
+            case .studio: return ("wand.and.stars", "layout preview edit grid columns rows dock glass tint")
+            case .library: return ("square.stack.fill", "library presets designs favorites")
+            case .appearance: return ("paintpalette.fill", "theme dark light oled black system color colour violet ocean rose mint amber")
+            case .icons: return ("app.fill", "alternate star event horizon orbital polaris logo")
+            case .feedback: return ("waveform", "vibration strength feedback settings favorites light medium heavy")
+            case .credits: return ("person.2.fill", "about github team jrapf32 alexander124234 contributors roooot 0xjohnny wh1te4ever duy tran appinstallerios jailbreak.party lunginspector jurre neon skadz hxhlb leminlimez stas")
+            case .diagnostics: return ("chart.bar.fill", "reports crashes metrics")
+            case .logs: return ("terminal", "console session messages")
+            case .files: return ("folder.fill", "file manager folders browser")
+            case .settings: return ("gearshape.fill", "preferences display mode recursive search file manager tabs log dividers")
+            case .home: return ("wrench.and.screwdriver.fill", "dashboard battery charging shortcuts uptime")
+            case .customize: return ("slider.horizontal.3", "customization themes tweaks favorites cylinder gravity snow")
+            }
+        }
+    }
+
+    private func matches(_ text: String) -> Bool {
+        query.split(whereSeparator: { $0.isWhitespace }).allSatisfy {
+            text.localizedStandardContains(String($0))
+        }
+    }
+
+    private var results: [Page] {
+        Page.allCases.filter { page in
+            matches(page.rawValue + " " + page.info.keywords)
+        }.sorted { lhs, rhs in
+            let left = lhs.rawValue.localizedStandardContains(query)
+            let right = rhs.rawValue.localizedStandardContains(query)
+            return left && !right
+        }
+    }
+
+    var body: some View {
+        let pages = results
+        let layouts = AstralPresetIndex.names(in: saved).filter { matches($0) }
+        let custom: [AppearancePage.Match] = query.isEmpty ? [] : (AppearancePage.results(query, version: doubleSystemVersion()) ?? [])
+        return NavigationStack {
+            List {
+                if pages.isEmpty && layouts.isEmpty && custom.isEmpty {
+                    Label("No matching screens or layouts", systemImage: "magnifyingglass")
+                    Button("Clear search") { query = "" }
+                }
+                if !pages.isEmpty {
+                    Section("Screens") {
+                        ForEach(pages) { page in result(page) }
+                    }
+                }
+                if !layouts.isEmpty {
+                    Section("Saved layouts") {
+                        ForEach(layouts, id: \.self) { name in
+                            NavigationLink { AppearanceWorkbench(preset: name) } label: {
+                                AstralRow(name, "square.grid.3x3.fill")
+                            }
+                        }
+                    }
+                }
+                if !custom.isEmpty {
+                    Section("In Customize") {
+                        ForEach(custom) { match in
+                            Button {
+                                pendingSearch = match.page.rawValue
+                                open(.tweaks)
+                            } label: {
+                                AstralRow(match.page.rawValue, match.page.menuSymbol,
+                                          detail: match.detail.isEmpty ? "Open Customize" : match.detail)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .astralSurface()
+            .navigationTitle("Search Astral")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Screens, settings and layouts")
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pages)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showCredits) { CreditsView() }
+            .sheet(isPresented: $showLogs) { LogsView(logger: globallogger) }
+        }
+    }
+
+    private func open(_ destination: taboptions) {
+        tab?.wrappedValue = destination
+        dismiss()
+    }
+
+    @ViewBuilder private func result(_ page: Page) -> some View {
+        switch page {
+        case .home, .files, .customize, .settings, .logs, .credits:
+            Button {
+                switch page {
+                case .home: open(.applying)
+                case .files: open(filesVisible ? .files : .settings)
+                case .customize: open(.tweaks)
+                case .settings: open(.settings)
+                case .credits: showCredits = true
+                case .logs: showLogs = true
+                default: break
+                }
+            } label: {
+                AstralRow(page.rawValue, page.info.symbol,
+                          detail: page == .files && !filesVisible ? "Hidden • Open Settings" : nil)
+            }
+            .buttonStyle(.plain)
+        default:
+            NavigationLink {
+                switch page {
+                case .device: DeviceInformationView()
+                case .storage: LaraStorageView()
+                case .feedback: HapticSettingsView()
+                case .studio: AppearanceWorkbench()
+                case .library: AstralLibrary()
+                case .diagnostics: DiagnosticsSummary()
+                case .icons: AstralIconPicker(selected: $icon)
+                case .appearance: AstralAppearancePage()
+                default: EmptyView()
+                }
+            } label: {
+                AstralRow(page.rawValue, page.info.symbol)
+            }
+        }
+    }
+}
+
+private struct AstralAppearancePage: View {
+    @AppStorage("astral.theme") private var theme = "System"
+    @AppStorage("astral.accent") private var accent = "Violet"
+    var body: some View {
+        Form {
+            Picker("Appearance", selection: $theme.astralFeedback()) {
+                ForEach(["System", "Light", "Dark", "OLED Black"], id: \.self) { Text($0).tag($0) }
+            }
+            AstralSwatches(selection: $accent.astralFeedback())
+        }
+        .astralSurface()
+        .navigationTitle("Appearance")
+    }
 }

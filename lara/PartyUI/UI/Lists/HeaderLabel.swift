@@ -19,7 +19,10 @@ public struct HeaderLabel: View {
     public var body: some View {
         HStack {
             Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
                 .frame(width: width.headerIcon, alignment: .center)
+                .accessibilityHidden(true)
             Text(text)
         }
     }

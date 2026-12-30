@@ -244,6 +244,7 @@ struct AstralLibrary: View {
         }
         .astralSurface()
         .navigationTitle("Library")
+        .astralSearch()
         .searchable(text: $search, prompt: "Find a layout")
         .confirmationDialog("Delete this saved layout?", isPresented: Binding(
             get: { removal != nil },
@@ -303,5 +304,14 @@ private struct AstralMiniature: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+enum AstralPresetIndex {
+    static func names(in data: Data) -> [String] {
+        guard let state = try? JSONDecoder().decode(AstralLayoutStore.self, from: data) else { return [] }
+        return state.presets.filter { $0.value.valid }.keys.sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
     }
 }

@@ -54,6 +54,7 @@ struct SantanderView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                    .astralSearch()
                 }
             }
         }
@@ -76,6 +77,7 @@ private struct santanderroot: View {
         NavigationStack(path: $nav.stack) {
             santanderdirview(item: nav.root, readsbx: readsbx, writevfs: writevfs)
                 .environmentObject(nav)
+                .astralSearch()
                 .navigationDestination(for: santanderitem.self) { item in
                     if item.isdir {
                         santanderdirview(item: item, readsbx: readsbx, writevfs: writevfs)

@@ -7,16 +7,18 @@ struct HapticSettingsView: View {
     @AppStorage(HapticPreference.Action.presets.key) private var presets = true
     @AppStorage(HapticPreference.Action.copyLogs.key) private var copyLogs = true
 
+    @AppStorage(HapticPreference.Action.settings.key) private var settings = true
+
     var body: some View {
         Form {
             Section {
-                Toggle("Haptic Feedback", isOn: $enabled)
+                Toggle("Haptic Feedback", isOn: $enabled.astralFeedback())
             } footer: {
                 Text("Controls feedback from Astral. Your iOS system settings stay unchanged.")
             }
 
             Section("Strength") {
-                Picker("Strength", selection: $strength) {
+                Picker("Strength", selection: $strength.astralFeedback()) {
                     ForEach(HapticPreference.Strength.allCases, id: \.rawValue) { level in
                         Text(level.rawValue.capitalized).tag(level.rawValue)
                     }
@@ -37,9 +39,10 @@ struct HapticSettingsView: View {
             .disabled(!enabled)
 
             Section("Play feedback when") {
-                Toggle("Adding or removing favorites", isOn: $favorites)
-                Toggle("Saving a preview preset", isOn: $presets)
-                Toggle("Copying logs", isOn: $copyLogs)
+                Toggle("Changing settings", isOn: $settings.astralFeedback())
+                Toggle("Adding or removing favorites", isOn: $favorites.astralFeedback())
+                Toggle("Saving a preview preset", isOn: $presets.astralFeedback())
+                Toggle("Copying logs", isOn: $copyLogs.astralFeedback())
             }
             .disabled(!enabled)
         }

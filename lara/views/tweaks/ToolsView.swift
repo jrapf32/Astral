@@ -180,7 +180,7 @@ struct ToolsView: View {
             }
             
             Section {
-                NavigationLink("FTP Server", destination: FTPServerView())
+                NavigationLink(destination: FTPServerView()) { AstralRow("FTP Server", "network") }
             } header: {
                 Text("Network")
             } footer: {

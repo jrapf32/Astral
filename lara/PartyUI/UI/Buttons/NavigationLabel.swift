@@ -19,7 +19,7 @@ public struct NavigationLabel: View {
     public var body: some View {
         HStack {
             if !icon.isEmpty {
-                Image(systemName: icon)
+                AstralMenuIcon(symbol: icon)
             }
             Text(text)
             Spacer()

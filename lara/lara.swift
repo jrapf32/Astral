@@ -19,6 +19,7 @@ var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
 struct lara: App {
     @StateObject private var mgr = laramgr.shared
     @StateObject private var iconthememgr = IconThemeManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) var scenephase
     @AppStorage("selectedMethod") private var selectedMethod: method = .hybrid
     @AppStorage("keepAlive") private var keepalive: Bool = false
@@ -87,6 +88,8 @@ struct lara: App {
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(taboptions.settings)
             }
+            .environment(\.astralTab, $selectedtab)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selectedtab)
             .accentColor(AstralPalette.color(accent))
             .tint(AstralPalette.color(accent))
             .preferredColorScheme(theme == "System" ? nil : (theme == "Light" ? .light : .dark))

@@ -26,12 +26,8 @@ struct CreditsView: View {
                 }
                 .listRowBackground(Color.clear)
                 Section("Main Developers") {
-                    LinkCreditCell(name: "jrapf32", description: "Main Developer", url: "https://github.com/jrapf32") {
-                        LinkCreditIcon(url: "https://github.com/jrapf32.png")
-                    }
-                    LinkCreditCell(name: "Alexander124234", description: "Main Developer", url: "https://github.com/Alexander124234") {
-                        LinkCreditIcon(url: "https://github.com/Alexander124234.png")
-                    }
+                    AstralDeveloperCard(handle: "jrapf32")
+                    AstralDeveloperCard(handle: "Alexander124234")
                 }
 
                 Section("Original Fork Developers") {
@@ -79,5 +75,68 @@ struct CreditsView: View {
             .astralSurface()
             .navigationTitle("Credits")
         }
+    }
+}
+
+private struct AstralDeveloperCard: View {
+    let handle: String
+    @AppStorage("astral.accent") private var accent = "Violet"
+    private var color: Color { AstralPalette.color(accent) }
+
+    var body: some View {
+        if let profile = URL(string: "https://github.com/\(handle)") {
+            Link(destination: profile) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        portrait
+                        identity.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right").foregroundStyle(color)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        portrait
+                        identity
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(15)
+                .background(LinearGradient(colors: [color.opacity(0.17), color.opacity(0.035)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(color.opacity(0.22), lineWidth: 1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("\(handle), main developer, open GitHub profile"))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+        }
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(handle).font(.headline).foregroundStyle(.primary)
+            Text("Main Developer").font(.subheadline).foregroundStyle(.secondary)
+            Text("GitHub profile").font(.caption.weight(.semibold)).foregroundStyle(color)
+        }
+    }
+
+    private var portrait: some View {
+        AsyncImage(url: URL(string: "https://github.com/\(handle).png?size=160")) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Circle().fill(color.gradient)
+                    Text(String(handle.prefix(1)).uppercased()).font(.title.bold()).foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: 60, height: 60)
+        .clipShape(Circle())
+        .overlay { Circle().stroke(color.opacity(0.5), lineWidth: 2) }
     }
 }

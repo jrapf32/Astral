@@ -6,7 +6,7 @@ enum HapticPreference {
     }
 
     enum Action: String, CaseIterable {
-        case favorites, presets, copyLogs
+        case favorites, presets, copyLogs, settings
 
         var key: String { "lara.haptics." + rawValue }
     }
