@@ -27,8 +27,7 @@ struct ContentView: View {
                         AstralDeviceSummary()
                     }
                     .listRowBackground(
-                        LinearGradient(colors: [Color(red: 0.26, green: 0.15, blue: 0.52), Color(red: 0.065, green: 0.048, blue: 0.16), .black],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        AstralCardBackground()
                     )
                     AstralProgressDemo()
                 }
@@ -36,12 +35,12 @@ struct ContentView: View {
                     NavigationLink {
                         AppearanceWorkbench()
                     } label: {
-                        AstralRow("Astral Studio", "wand.and.stars", .indigo, detail: "Preview a Home Screen layout")
+                        AstralRow("Astral Studio", "wand.and.stars", detail: "Preview a Home Screen layout")
                     }
                     NavigationLink {
                         AstralLibrary()
                     } label: {
-                        AstralRow("Saved Layouts", "square.stack.fill", .teal, detail: "Browse your presets")
+                        AstralRow("Saved Layouts", "square.stack.fill", detail: "Browse your presets")
                     }
                 }
                 AlertsSection
@@ -414,8 +413,9 @@ private struct AstralProgress: View {
 
     private var value: Int { min(100, max(0, percent)) }
     private var complete: Bool { !failed && value == 100 }
-    private var lavender: Color { Color(red: 0.72, green: 0.61, blue: 1) }
-    private var color: Color { failed ? .red : complete ? .green : lavender }
+    @AppStorage("astral.accent") private var accent = "Violet"
+    private var highlight: Color { AstralPalette.color(accent) }
+    private var color: Color { failed ? .red : complete ? .green : highlight }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -425,9 +425,9 @@ private struct AstralProgress: View {
                 } else if complete {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 } else if reduceMotion {
-                    Image(systemName: "hourglass").foregroundStyle(lavender)
+                    Image(systemName: "hourglass").foregroundStyle(highlight)
                 } else {
-                    ProgressView().progressViewStyle(.circular).tint(lavender)
+                    ProgressView().progressViewStyle(.circular).tint(highlight)
                 }
             }
             .font(.title3)
@@ -440,8 +440,8 @@ private struct AstralProgress: View {
                     Capsule().fill(Color.white.opacity(0.15))
                     Capsule().fill(color).frame(width: max(0, width))
                     if !failed && !complete && value > 0 {
-                        Circle().fill(lavender)
-                            .shadow(color: lavender, radius: 4)
+                        Circle().fill(highlight)
+                            .shadow(color: highlight, radius: 4)
                             .offset(x: max(0, width - 4))
                     }
                 }
@@ -466,5 +466,16 @@ private struct AstralProgress: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(failed ? "Demo failed" : complete ? "Demo complete" : "Demo progress"))
         .accessibilityValue(Text("\(value) percent"))
+    }
+}
+
+private struct AstralCardBackground: View {
+    @AppStorage("astral.accent") private var accent = "Violet"
+
+    var body: some View {
+        let color = AstralPalette.color(accent)
+        LinearGradient(colors: [color.opacity(0.50), color.opacity(0.14), .clear],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .background(Color.black)
     }
 }

@@ -49,10 +49,10 @@ struct TweaksView: View {
                     }
                     Section {
                         NavigationLink { AppearanceWorkbench() } label: {
-                            AstralRow("Astral Studio", "wand.and.stars", .indigo, detail: "Grid, dock and color")
+                            AstralRow("Astral Studio", "wand.and.stars", detail: "Grid, dock and color")
                         }
                         NavigationLink { AstralLibrary() } label: {
-                            AstralRow("Saved Layouts", "square.stack.fill", .teal)
+                            AstralRow("Saved Layouts", "square.stack.fill")
                         }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {

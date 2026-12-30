@@ -87,6 +87,7 @@ struct lara: App {
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(taboptions.settings)
             }
+            .accentColor(AstralPalette.color(accent))
             .tint(AstralPalette.color(accent))
             .preferredColorScheme(theme == "System" ? nil : (theme == "Light" ? .light : .dark))
             .environmentObject(mgr)

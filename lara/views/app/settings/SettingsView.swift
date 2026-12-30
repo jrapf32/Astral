@@ -76,16 +76,16 @@ struct SettingsView: View {
                     NavigationLink {
                         AstralIconPicker(selected: $appIcon)
                     } label: {
-                        LabeledContent { Text(appIcon.title) } label: { AstralRow("App Icon", "app.fill", .purple) }
+                        LabeledContent { Text(appIcon.title) } label: { AstralRow("App Icon", "app.fill") }
                     }
                     .onAppear { appIcon = AstralIcon.current }
-                    NavigationLink { LaraStorageView() } label: { AstralRow("Astral Storage", "internaldrive.fill", .indigo) }
+                    NavigationLink { LaraStorageView() } label: { AstralRow("Astral Storage", "internaldrive.fill") }
                     NavigationLink {
                         DeviceInformationView()
                     } label: {
-                        AstralRow("Device Information", "info.circle.fill", .blue)
+                        AstralRow("Device Information", "info.circle.fill")
                     }
-                    NavigationLink { CreditsView() } label: { AstralRow("Credits", "person.2.fill", .pink) }
+                    NavigationLink { CreditsView() } label: { AstralRow("Credits", "person.2.fill") }
                 }
                 
                 Section {
@@ -94,6 +94,8 @@ struct SettingsView: View {
                             Text(option).tag(option)
                         }
                     }
+                    .tint(AstralPalette.color(accent))
+                    .id(accent)
                     AstralSwatches(selection: $accent)
                 } header: {
                     Label("Personalization", systemImage: "paintpalette.fill")
@@ -242,7 +244,7 @@ struct SettingsView: View {
                     NavigationLink {
                         HapticSettingsView()
                     } label: {
-                        AstralRow("Haptics", "waveform", .teal)
+                        AstralRow("Haptics", "waveform")
                     }
                     NavigationLink("Local Diagnostics") { DiagnosticsSummary() }
                     Toggle("Disable Log Dividers", isOn: $loggerNoBS)
@@ -558,13 +560,12 @@ private struct AstralSwatches: View {
 struct AstralRow: View {
     let title: String
     let symbol: String
-    let color: Color
+    @AppStorage("astral.accent") private var accent = "Violet"
     let detail: String?
 
-    init(_ title: String, _ symbol: String, _ color: Color, detail: String? = nil) {
+    init(_ title: String, _ symbol: String, detail: String? = nil) {
         self.title = title
         self.symbol = symbol
-        self.color = color
         self.detail = detail
     }
 
@@ -574,7 +575,7 @@ struct AstralRow: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
-                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(AstralPalette.color(accent).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).fontWeight(.medium)
@@ -607,6 +608,7 @@ private struct AstralSurface: ViewModifier {
                         .ignoresSafeArea()
                 }
             }
+            .accentColor(tint)
             .tint(tint)
     }
 }

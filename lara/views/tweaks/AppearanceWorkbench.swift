@@ -199,7 +199,7 @@ struct AstralLibrary: View {
                 NavigationLink {
                     AppearanceWorkbench()
                 } label: {
-                    AstralRow("Open Astral Studio", "wand.and.stars", .indigo, detail: "Create a new layout")
+                    AstralRow("Open Astral Studio", "wand.and.stars", detail: "Create a new layout")
                 }
             }
             Section("Saved layouts") {

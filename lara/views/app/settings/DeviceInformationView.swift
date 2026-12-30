@@ -108,6 +108,7 @@ private struct DeviceStorage: Sendable {
 }
 
 struct AstralDeviceSummary: View {
+    @AppStorage("astral.accent") private var accent = "Violet"
     @Environment(\.scenePhase) private var phase
     @State private var storage: DeviceStorage?
 
@@ -134,7 +135,7 @@ struct AstralDeviceSummary: View {
             if let storage {
                 VStack(alignment: .leading, spacing: 7) {
                     ProgressView(value: storage.usedFraction)
-                        .tint(Color(red: 0.72, green: 0.61, blue: 1))
+                        .tint(AstralPalette.color(accent))
                         .accessibilityLabel("Storage used")
                     Text("\(storage.size(storage.free)) free of \(storage.size(storage.total))")
                         .font(.footnote.monospacedDigit())

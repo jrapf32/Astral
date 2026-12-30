@@ -16,7 +16,7 @@ struct CreditsView: View {
                         Image("AppIconPreview")
                             .resizable().frame(width: 78, height: 78)
                             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-                            .shadow(color: .purple.opacity(0.3), radius: 14)
+                            .shadow(color: Color.accentColor.opacity(0.3), radius: 14)
                             .accessibilityHidden(true)
                         Text("Astral").font(.title.bold())
                         Text("Version \(AppInfo.appVersion) · Build \(AppInfo.appBuild)")
