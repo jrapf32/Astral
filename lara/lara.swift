@@ -110,6 +110,7 @@ struct lara: App {
             .sheet(isPresented: $iconthememgr.showFixupSheet) {
                 IconThemeFixupView()
             }
+            .modifier(AstralReleaseMonitor())
             .onAppear {
                 ds_set_kernel_backend(Int32(selectedKernelBackend.rawValue))
                 if !isunsupported() {

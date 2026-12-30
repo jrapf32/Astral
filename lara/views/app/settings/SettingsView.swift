@@ -973,12 +973,39 @@ private struct AstralColorEditor: View {
     }
 }
 
-private struct AstralReleaseStatus: View {
-    @AppStorage("astral.release.tag") private var latest = ""
-    @AppStorage("astral.release.checked") private var checked = 0.0
-    @State private var busy = false
-    @State private var failure: String?
-    @State private var revision = 0
+@MainActor
+private final class AstralReleaseChecker: ObservableObject {
+    @Published private(set) var latest = UserDefaults.standard.string(forKey: "astral.release.tag") ?? ""
+    @Published private(set) var checked = UserDefaults.standard.double(forKey: "astral.release.checked")
+    @Published private(set) var busy = false
+    @Published private(set) var failure: String?
+    @Published var banner: String?
+    private var request: Task<Void, Never>?
+    private var opened = false
+
+    func updatePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            guard !opened else { return }
+            opened = true
+            refresh()
+        case .background:
+            opened = false
+            request?.cancel()
+            request = nil
+            busy = false
+            banner = nil
+        default:
+            break
+        }
+    }
+
+    func refresh() {
+        guard !busy else { return }
+        banner = nil
+        busy = true
+        request = Task { await self.check() }
+    }
 
     private struct Release: Decodable {
         let tag_name: String
@@ -999,7 +1026,7 @@ private struct AstralReleaseStatus: View {
         return values
     }
 
-    private var status: String {
+    var status: String {
         guard let remote = version(latest), let local = version(AppInfo.appVersion) else {
             return latest.isEmpty ? "Check for updates" : "Latest release: \(latest)"
         }
@@ -1007,49 +1034,12 @@ private struct AstralReleaseStatus: View {
         return local == remote ? "Up to date" : "Ahead of the latest release"
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                AstralMenuIcon(symbol: "arrow.triangle.2.circlepath")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(busy ? "Checking GitHub…" : (failure == nil ? status : "Update check unavailable")).font(.subheadline.weight(.semibold))
-                    Text("Installed \(AppInfo.appVersion)" + (latest.isEmpty ? "" : " · GitHub \(latest)"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if busy {
-                    ProgressView()
-                } else {
-                    Button("Check") { revision += 1 }
-                        .buttonStyle(.bordered)
-                        .accessibilityLabel("Check for updates")
-                }
-            }
-            if let failure {
-                Text(failure).font(.caption).foregroundStyle(.secondary)
-            }
-            if checked > 0 {
-                Text("Last checked \(Date(timeIntervalSince1970: checked).formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Text("Compares version numbers only. Development branches can differ from public releases.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 6)
-        .task(id: revision) {
-            let age = Date().timeIntervalSince1970 - checked
-            if revision == 0 && !latest.isEmpty && age >= 0 && age < 21600 { return }
-            await check()
-        }
-    }
-
     @MainActor private func check() async {
-        guard let url = URL(string: "https://api.github.com/repos/jrapf32/Astral/releases/latest") else { return }
-        busy = true
+        defer { if !Task.isCancelled { busy = false } }
+        guard !Task.isCancelled, let url = URL(string: "https://api.github.com/repos/jrapf32/Astral/releases/latest") else { return }
         failure = nil
-        defer { busy = false }
         do {
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Astral-Version-Check", forHTTPHeaderField: "User-Agent")
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -1065,8 +1055,88 @@ private struct AstralReleaseStatus: View {
             }
             latest = release.tag_name
             checked = Date().timeIntervalSince1970
+            UserDefaults.standard.set(latest, forKey: "astral.release.tag")
+            UserDefaults.standard.set(checked, forKey: "astral.release.checked")
+            if let local = version(AppInfo.appVersion), let remote = version(latest),
+               local.lexicographicallyPrecedes(remote) {
+                banner = latest
+            }
         } catch {
             if !Task.isCancelled { failure = "Couldn’t refresh. Check your connection and try again." }
         }
+    }
+}
+
+struct AstralReleaseMonitor: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var checker = AstralReleaseChecker()
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let tag = checker.banner {
+                    HStack(spacing: 12) {
+                        AstralMenuIcon(symbol: "arrow.up.circle.fill")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Update available").font(.subheadline.bold())
+                            Text("Astral \(tag) on GitHub · Installed \(AppInfo.appVersion)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        Spacer(minLength: 0)
+                        Button { checker.banner = nil } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Dismiss update notice")
+                    }
+                    .padding(.leading, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor.opacity(0.45))
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                }
+            }
+            .environmentObject(checker)
+            .onAppear { checker.updatePhase(phase) }
+            .onChange(of: phase) { checker.updatePhase($0) }
+    }
+}
+
+private struct AstralReleaseStatus: View {
+    @EnvironmentObject private var checker: AstralReleaseChecker
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                AstralMenuIcon(symbol: "arrow.triangle.2.circlepath")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(checker.busy ? "Checking GitHub…" : (checker.failure == nil ? checker.status : "Update check unavailable")).font(.subheadline.weight(.semibold))
+                    Text("Installed \(AppInfo.appVersion)" + (checker.latest.isEmpty ? "" : " · GitHub \(checker.latest)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if checker.busy {
+                    ProgressView()
+                } else {
+                    Button("Check") { checker.refresh() }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Check for updates")
+                }
+            }
+            if let failure = checker.failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary)
+            }
+            if checker.checked > 0 {
+                Text("Last checked \(Date(timeIntervalSince1970: checker.checked).formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Compares version numbers only. Development branches can differ from public releases.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
     }
 }
