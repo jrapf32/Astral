@@ -13,7 +13,10 @@ struct TweaksView: View {
     @State private var query = ""
     @SceneStorage("astral.search.customize") private var pendingSearch = ""
     @AppStorage("lara.appearance.favorites.v1") private var savedFavorites = ""
+    @AppStorage("astral.recent.customizations") private var recentIDs = ""
     @State private var managingFavorites = false
+
+    private var recent: [AppearancePage] { AppearanceFavorites(recentIDs).pages }
 
     private var favorites: AppearanceFavorites { AppearanceFavorites(savedFavorites) }
 
@@ -47,6 +50,21 @@ struct TweaksView: View {
                         }
                     }
                 } else {
+                    if !recent.isEmpty {
+                        Section {
+                            ForEach(recent) { page in
+                                pageRow(page, detail: "")
+                            }
+                        } header: {
+                            HStack {
+                                Text("Recently used")
+                                Spacer()
+                                Button("Clear") { recentIDs = "" }
+                                    .textCase(nil)
+                                    .accessibilityLabel("Clear recently used customizations")
+                            }
+                        }
+                    }
                     if !favorites.pages.isEmpty {
                         Section("Favorites") {
                             ForEach(favorites.pages) { page in
@@ -63,7 +81,7 @@ struct TweaksView: View {
                         }
                     }
                     Section(header: HeaderLabel(text: "Tweak Loader", icon: "slider.horizontal.3")) {
-                        NavigationLink(destination: LaraLoaderScreen()) { AstralRow("Manage Tweaks", "slider.horizontal.3") }
+                        NavigationLink(destination: LaraLoaderScreen().astralRecent(.loader)) { AstralRow("Manage Tweaks", "slider.horizontal.3") }
                             .accessibilityIdentifier("tweakLoader")
                     }
                     deviceTools.disabled(!mgr.dsready)
@@ -140,7 +158,7 @@ struct TweaksView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel((pinned ? "Remove favorite, " : "Add favorite, ") + page.rawValue)
             NavigationLink {
-                destination(for: page)
+                destination(for: page).astralRecent(page)
             } label: {
                 AstralMenuIcon(symbol: page.menuSymbol)
                 VStack(alignment: .leading, spacing: 3) {
@@ -188,14 +206,14 @@ struct TweaksView: View {
                 Section(header: HeaderLabel(text: "SpringBoard", icon: "house")) {
                     NavigationLink(destination: RemoteView(mgr: mgr)) { AstralRow("RemoteCall Customizer", "rectangle.3.group") }
                         .disabled(!mgr.rcready)
-                    NavigationLink(destination: LiquidGlassView()) { AstralRow("Liquid Glass", "drop.fill") }
+                    NavigationLink(destination: LiquidGlassView().astralRecent(.glass)) { AstralRow("Liquid Glass", "drop.fill") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink(destination: SpringBoardView(mgr: mgr)) { AstralRow("SpringBoard Customizer", "house.fill") }
+                    NavigationLink(destination: SpringBoardView(mgr: mgr).astralRecent(.springboard)) { AstralRow("SpringBoard Customizer", "house.fill") }
                         .disabled(!mgr.vfsready)
                 }
                 
                 Section(header: HeaderLabel(text: "Lock Screen", icon: "lock")) {
-                    NavigationLink(destination: PasscodeView(mgr: mgr)) { AstralRow("Passcode Theme", "lock.fill") }
+                    NavigationLink(destination: PasscodeView(mgr: mgr).astralRecent(.passcode)) { AstralRow("Passcode Theme", "lock.fill") }
                         .disabled(!mgr.sbxready)
                 }
                 
@@ -215,13 +233,13 @@ struct TweaksView: View {
                 Section(header: HeaderLabel(text: "User Interface", icon: "eye")) {
                     NavigationLink(destination: dirtyZeroView()) { AstralRow("dirtyZero", "sparkles") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink(destination: ShowHiddenIconsView(mgr: mgr)) { AstralRow("Show Hidden Icons", "eye.fill") }
+                    NavigationLink(destination: ShowHiddenIconsView(mgr: mgr).astralRecent(.icons)) { AstralRow("Show Hidden Icons", "eye.fill") }
                         .disabled(!mgr.sbxready && !mgr.vfsready)
                     NavigationLink(destination: GestaltView(mgr: mgr)) { AstralRow("MobileGestalt", "iphone") }
                         .disabled(!mgr.sbxready)
-                    NavigationLink(destination: FontPicker(mgr: mgr)) { AstralRow("Font Overwrite", "textformat") }
+                    NavigationLink(destination: FontPicker(mgr: mgr).astralRecent(.fonts)) { AstralRow("Font Overwrite", "textformat") }
                         .disabled(!mgr.vfsready)
-                    NavigationLink(destination: SystemColor(mgr: mgr)) { AstralRow("SystemColor Patcher", "paintpalette.fill") }
+                    NavigationLink(destination: SystemColor(mgr: mgr).astralRecent(.colors)) { AstralRow("SystemColor Patcher", "paintpalette.fill") }
                         .disabled(!mgr.sbxready || !mgr.vfsready)
                 }
                 
@@ -235,7 +253,7 @@ struct TweaksView: View {
                 }
                 
                 Section(header: HeaderLabel(text: "Broken", icon: "exclamationmark.triangle.fill")) {
-                    NavigationLink(destination: DarkBoardExploreView(previewOnly: true)) { AstralRow("DarkBoard", "moon.stars.fill") }
+                    NavigationLink(destination: DarkBoardExploreView(previewOnly: true).astralRecent(.darkBoard)) { AstralRow("DarkBoard", "moon.stars.fill") }
                 }
                 
                 NavigationLink(destination: ToolsView()) { AstralRow("Extra Tools", "wrench.and.screwdriver.fill") }
@@ -256,5 +274,24 @@ extension AppearancePage {
         case .fonts: return "textformat"
         case .colors: return "paintpalette.fill"
         }
+    }
+}
+
+private struct AstralRecentPage: ViewModifier {
+    let page: AppearancePage
+    @AppStorage("astral.recent.customizations") private var stored = ""
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            let previous = AppearanceFavorites(stored).pages.filter { $0 != page }
+            let updated = ([page] + previous).prefix(5).map(\.rawValue).joined(separator: "|")
+            if stored != updated { stored = updated }
+        }
+    }
+}
+
+extension View {
+    func astralRecent(_ page: AppearancePage) -> some View {
+        modifier(AstralRecentPage(page: page))
     }
 }

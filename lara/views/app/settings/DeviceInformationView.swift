@@ -290,3 +290,128 @@ private struct AstralStarGlow: View {
         .accessibilityHidden(true)
     }
 }
+
+// Read aggregate counters only. The host send right is released after each sample.
+private enum AstralCounters {
+    struct Snapshot: Sendable {
+        let ticks: [UInt32]?
+        let memory: Double?
+    }
+
+    nonisolated static func read() -> Snapshot {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        let word = MemoryLayout<integer_t>.stride
+        var cpu = host_cpu_load_info_data_t()
+        let cpuSize = MemoryLayout<host_cpu_load_info_data_t>.stride / word
+        var cpuCount = mach_msg_type_number_t(cpuSize)
+        let cpuResult = withUnsafeMutablePointer(to: &cpu) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: cpuSize) {
+                host_statistics(host, HOST_CPU_LOAD_INFO, $0, &cpuCount)
+            }
+        }
+        let t = cpu.cpu_ticks
+        let ticks: [UInt32]? = cpuResult == KERN_SUCCESS && Int(cpuCount) >= cpuSize
+            ? [t.0, t.1, t.2, t.3] : nil
+
+        var vm = vm_statistics64_data_t()
+        let vmSize = MemoryLayout<vm_statistics64_data_t>.stride / word
+        var vmCount = mach_msg_type_number_t(vmSize)
+        let result = withUnsafeMutablePointer(to: &vm) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: vmSize) {
+                host_statistics64(host, HOST_VM_INFO64, $0, &vmCount)
+            }
+        }
+        var pageSize: vm_size_t = 0
+        var memory: Double?
+        let capacity = Double(ProcessInfo.processInfo.physicalMemory)
+        if result == KERN_SUCCESS, Int(vmCount) >= vmSize, capacity > 0,
+           host_page_size(host, &pageSize) == KERN_SUCCESS, pageSize > 0 {
+            let pages = Double(vm.active_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)
+            memory = min(1, pages * Double(pageSize) / capacity)
+        }
+        return Snapshot(ticks: ticks, memory: memory)
+    }
+
+    static func utilization(_ previous: [UInt32]?, _ next: [UInt32]?) -> Double? {
+        guard let previous, let next, previous.count == 4, next.count == 4 else { return nil }
+        let deltas = zip(previous, next).map { Double($0.1 &- $0.0) }
+        let total = deltas.reduce(0, +)
+        guard total > 0 else { return nil }
+        return 1 - deltas[Int(CPU_STATE_IDLE)] / total
+    }
+}
+
+struct AstralPerformanceView: View {
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("astral.accent") private var accent = "Violet"
+    @State private var cpu: [Double?] = []
+    @State private var ram: [Double?] = []
+    private static let samples = 60
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            graph("CPU", values: cpu, tint: AstralPalette.color(accent))
+            Divider()
+            graph("RAM", values: ram, tint: .teal)
+            Text("Last 60 seconds • Device CPU and estimated RAM (active, wired and compressed).")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 8)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            cpu.removeAll()
+            ram.removeAll()
+            var previous: [UInt32]?
+            while !Task.isCancelled {
+                let sample = await Task.detached(priority: .utility) { AstralCounters.read() }.value
+                guard !Task.isCancelled else { return }
+                cpu.append(AstralCounters.utilization(previous, sample.ticks))
+                ram.append(sample.memory)
+                previous = sample.ticks
+                if cpu.count > Self.samples { cpu.removeFirst(); ram.removeFirst() }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            }
+        }
+    }
+
+    private func graph(_ title: String, values: [Double?], tint: Color) -> some View {
+        let latest = values.last ?? nil
+        let text = latest.map { "\(Int(($0 * 100).rounded()))%" } ?? (values.count < 2 ? "Reading…" : "Unavailable")
+        return VStack(spacing: 6) {
+            HStack {
+                Label(title, systemImage: title == "CPU" ? "cpu" : "memorychip")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(text).font(.subheadline.monospacedDigit().weight(.semibold))
+            }
+            Canvas { context, size in
+                for fraction in [0.0, 0.5, 1.0] {
+                    let y = 3 + CGFloat(fraction) * (size.height - 6)
+                    var guide = Path()
+                    guide.move(to: CGPoint(x: 0, y: y))
+                    guide.addLine(to: CGPoint(x: size.width, y: y))
+                    context.stroke(guide, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
+                }
+                var path = Path()
+                var connected = false
+                for (i, value) in values.enumerated() {
+                    guard let value else { connected = false; continue }
+                    let x = 3 + (size.width - 6) * CGFloat(60 - values.count + i) / 59
+                    let point = CGPoint(x: x, y: 3 + (size.height - 6) * CGFloat(1 - value))
+                    if connected { path.addLine(to: point) } else { path.move(to: point) }
+                    connected = true
+                    if i == values.count - 1 {
+                        context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
+                                     with: .color(tint))
+                    }
+                }
+                context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            }
+            .frame(height: 52)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(text))
+    }
+}

@@ -87,6 +87,7 @@ struct AppearanceWorkbench: View {
         }
         .astralSurface()
         .navigationTitle("Astral Studio")
+        .astralRecent(.preview)
         .onAppear {
             let firstVisit = !loaded
             loaded = true

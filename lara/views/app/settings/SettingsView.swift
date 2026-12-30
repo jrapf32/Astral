@@ -73,6 +73,7 @@ struct SettingsView: View {
             List {
                 Section(header: HeaderLabel(text: "About", icon: "info.circle")) {
                     AppInfoCell(icon: Image(appIcon.preview))
+                    AstralReleaseStatus()
                     NavigationLink {
                         AstralIconPicker(selected: $appIcon)
                     } label: {
@@ -515,6 +516,7 @@ enum AstralPalette {
     static let names = ["Violet", "Ocean", "Rose", "Mint", "Amber"]
 
     static func color(_ name: String) -> Color {
+        if let rgb = AstralRGB(hex: name) { return rgb.color }
         switch name {
         case "Ocean": return .blue
         case "Rose": return .pink
@@ -526,19 +528,22 @@ enum AstralPalette {
 }
 
 private struct AstralSwatches: View {
+    @AppStorage("astral.lastCustomAccent") private var custom = "#8B5CF6"
+    @State private var editing = false
     @Binding var selection: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             LabeledContent("Accent Color", value: selection)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 60), spacing: 6)], alignment: .leading) {
-                ForEach(AstralPalette.names, id: \.self) { name in
+                ForEach(AstralPalette.names + [custom], id: \.self) { name in
                     Button {
                         selection = name
                     } label: {
                         Circle()
                             .fill(AstralPalette.color(name).gradient)
                             .frame(width: 32, height: 32)
+                            .overlay { Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1) }
                             .overlay {
                                 if selection == name {
                                     Image(systemName: "checkmark")
@@ -550,8 +555,20 @@ private struct AstralSwatches: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(name))
+                    .accessibilityLabel(Text(name == custom ? "Custom color \(name)" : name))
                     .accessibilityAddTraits(selection == name ? .isSelected : [])
+                }
+            }
+            Button {
+                editing = true
+            } label: {
+                Label("Custom HEX / RGB", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(.borderless)
+            .sheet(isPresented: $editing) {
+                AstralColorEditor(initial: custom) { hex in
+                    custom = hex
+                    selection = hex
                 }
             }
         }
@@ -717,14 +734,14 @@ private struct AstralSearchPanel: View {
             case .storage: return ("internaldrive.fill", "disk space capacity free files cache documents data size")
             case .studio: return ("wand.and.stars", "layout preview edit grid columns rows dock glass tint")
             case .library: return ("square.stack.fill", "library presets designs favorites")
-            case .appearance: return ("paintpalette.fill", "theme dark light oled black system color colour violet ocean rose mint amber")
+            case .appearance: return ("paintpalette.fill", "theme dark light oled black system color colour violet ocean rose mint amber rgb hex custom")
             case .icons: return ("app.fill", "alternate star event horizon orbital polaris logo")
             case .feedback: return ("waveform", "vibration strength feedback settings favorites light medium heavy")
             case .credits: return ("person.2.fill", "about github team jrapf32 alexander124234 contributors roooot 0xjohnny wh1te4ever duy tran appinstallerios jailbreak.party lunginspector jurre neon skadz hxhlb leminlimez stas")
             case .diagnostics: return ("chart.bar.fill", "reports crashes metrics")
             case .logs: return ("terminal", "console session messages")
             case .files: return ("folder.fill", "file manager folders browser")
-            case .settings: return ("gearshape.fill", "preferences display mode recursive search file manager tabs log dividers")
+            case .settings: return ("gearshape.fill", "version updates release github preferences display mode recursive search file manager tabs log dividers")
             case .home: return ("wrench.and.screwdriver.fill", "dashboard battery charging shortcuts uptime")
             case .customize: return ("slider.horizontal.3", "customization themes tweaks favorites cylinder gravity snow")
             }
@@ -857,5 +874,199 @@ private struct AstralAppearancePage: View {
         }
         .astralSurface()
         .navigationTitle("Appearance")
+    }
+}
+
+private struct AstralRGB {
+    var red: Int
+    var green: Int
+    var blue: Int
+
+    init?(hex: String) {
+        var digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if digits.first == "#" { digits.removeFirst() }
+        guard digits.count == 6, digits.allSatisfy({ $0.isHexDigit }),
+              let value = Int(digits, radix: 16) else { return nil }
+        red = value >> 16
+        green = (value >> 8) & 255
+        blue = value & 255
+    }
+
+    var hex: String { String(format: "#%02X%02X%02X", red, green, blue) }
+    var color: Color { Color(.sRGB, red: Double(red)/255, green: Double(green)/255, blue: Double(blue)/255) }
+}
+
+private struct AstralColorEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: AstralRGB
+    @State private var text: String
+    let save: (String) -> Void
+
+    init(initial: String, save: @escaping (String) -> Void) {
+        let value = AstralRGB(hex: initial) ?? AstralRGB(hex: "#8B5CF6")!
+        _draft = State(initialValue: value)
+        _text = State(initialValue: value.hex)
+        self.save = save
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    RoundedRectangle(cornerRadius: 18).fill(draft.color)
+                        .frame(height: 88)
+                        .overlay { RoundedRectangle(cornerRadius: 18).stroke(.secondary.opacity(0.3)) }
+                        .accessibilityHidden(true)
+                    TextField("#8B5CF6", text: $text)
+                        .font(.body.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
+                        .accessibilityLabel("Hex color")
+                        .onChange(of: text) { input in
+                            if let rgb = AstralRGB(hex: input) { draft = rgb }
+                        }
+                    if AstralRGB(hex: text) == nil {
+                        Text("Enter six hexadecimal digits, such as #8B5CF6.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: { Text("HEX") }
+                Section("RGB") {
+                    channel("Red", \.red, .red)
+                    channel("Green", \.green, .green)
+                    channel("Blue", \.blue, .blue)
+                }
+            }
+            .navigationTitle("Custom accent")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let value = AstralRGB(hex: text) else { return }
+                        save(value.hex)
+                        dismiss()
+                    }
+                    .disabled(AstralRGB(hex: text) == nil)
+                }
+            }
+        }
+        .tint(Color.primary)
+    }
+
+    private func channel(_ name: String, _ key: WritableKeyPath<AstralRGB, Int>, _ color: Color) -> some View {
+        let binding = Binding<Int>(
+            get: { draft[keyPath: key] },
+            set: { newValue in
+                var next = draft
+                next[keyPath: key] = newValue
+                draft = next
+                text = next.hex
+            })
+        return VStack {
+            Stepper("\(name)  \(binding.wrappedValue)", value: binding, in: 0...255)
+                .monospacedDigit()
+            Slider(value: Binding(get: { Double(binding.wrappedValue) },
+                                  set: { binding.wrappedValue = Int($0.rounded()) }),
+                   in: 0...255, step: 1)
+                .tint(color)
+                .accessibilityLabel(Text(name))
+        }
+    }
+}
+
+private struct AstralReleaseStatus: View {
+    @AppStorage("astral.release.tag") private var latest = ""
+    @AppStorage("astral.release.checked") private var checked = 0.0
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var revision = 0
+
+    private struct Release: Decodable {
+        let tag_name: String
+        let draft: Bool
+        let prerelease: Bool
+    }
+
+    private func version(_ input: String) -> [Int]? {
+        let pieces = (input.lowercased().hasPrefix("v") ? String(input.dropFirst()) : input)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(pieces.count) else { return nil }
+        var values = [Int]()
+        for part in pieces {
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }), let number = Int(part) else { return nil }
+            values.append(number)
+        }
+        while values.count < 3 { values.append(0) }
+        return values
+    }
+
+    private var status: String {
+        guard let remote = version(latest), let local = version(AppInfo.appVersion) else {
+            return latest.isEmpty ? "Check for updates" : "Latest release: \(latest)"
+        }
+        if local.lexicographicallyPrecedes(remote) { return "Update available · \(latest)" }
+        return local == remote ? "Up to date" : "Ahead of the latest release"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                AstralMenuIcon(symbol: "arrow.triangle.2.circlepath")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(busy ? "Checking GitHub…" : (failure == nil ? status : "Update check unavailable")).font(.subheadline.weight(.semibold))
+                    Text("Installed \(AppInfo.appVersion)" + (latest.isEmpty ? "" : " · GitHub \(latest)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if busy {
+                    ProgressView()
+                } else {
+                    Button("Check") { revision += 1 }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Check for updates")
+                }
+            }
+            if let failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary)
+            }
+            if checked > 0 {
+                Text("Last checked \(Date(timeIntervalSince1970: checked).formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Compares version numbers only. Development branches can differ from public releases.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+        .task(id: revision) {
+            let age = Date().timeIntervalSince1970 - checked
+            if revision == 0 && !latest.isEmpty && age >= 0 && age < 21600 { return }
+            await check()
+        }
+    }
+
+    @MainActor private func check() async {
+        guard let url = URL(string: "https://api.github.com/repos/jrapf32/Astral/releases/latest") else { return }
+        busy = true
+        failure = nil
+        defer { busy = false }
+        do {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Astral-Version-Check", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                failure = "GitHub could not provide a release. Try again later."
+                return
+            }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            guard !release.draft, !release.prerelease, version(release.tag_name) != nil else {
+                failure = "No comparable stable release was found."
+                return
+            }
+            latest = release.tag_name
+            checked = Date().timeIntervalSince1970
+        } catch {
+            if !Task.isCancelled { failure = "Couldn’t refresh. Check your connection and try again." }
+        }
     }
 }

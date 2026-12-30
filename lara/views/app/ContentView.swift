@@ -13,6 +13,7 @@ struct ContentView: View {
     @AppStorage("selectedMethod") private var selectedmethod: method = .hybrid
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
     
+    @AppStorage("astral.home.performance") private var performanceExpanded = true
     @AppStorage("astral.home.device") private var deviceExpanded = true
     @AppStorage("astral.home.storage") private var storageExpanded = false
     @AppStorage("astral.home.shortcuts") private var shortcutsExpanded = true
@@ -36,6 +37,13 @@ struct ContentView: View {
                     .listRowBackground(AstralCardBackground())
                 } header: {
                     AstralDashboardHeader(title: "Device", expanded: $deviceExpanded)
+                }
+                Section {
+                    if performanceExpanded {
+                        AstralPerformanceView()
+                    }
+                } header: {
+                    AstralDashboardHeader(title: "Live performance", expanded: $performanceExpanded)
                 }
                 Section {
                     if storageExpanded {
