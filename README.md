@@ -19,7 +19,7 @@
 **Astral** is the new name for **LARA Terminus**, a community fork of [LARA](https://github.com/rooootdev/lara) maintained by [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234).
 
 > [!IMPORTANT]
-> **Which version am I looking at?** Build 9 (`v0.9.0`) still carries the LARA Terminus release title. [`main1`](https://github.com/jrapf32/Astral/tree/main1) is the default development branch. The new dashboard, onboarding, and light icons are in [`astral-ui`](https://github.com/jrapf32/Astral/tree/astral-ui), a separate redesign in progress.
+> **Which version am I looking at?** Build 9 (`v0.9.0`) still carries the LARA Terminus release title. [`main1`](https://github.com/jrapf32/Astral/tree/main1) is the default development branch. The new dashboard, onboarding, and light icons are in [`astral`](https://github.com/jrapf32/Astral/tree/astral), a separate redesign in progress.
 
 ## Features
 
@@ -36,7 +36,7 @@
 
 ## Astral UI
 
-The [redesign branch](https://github.com/jrapf32/Astral/tree/astral-ui) introduces a five-step welcome screen. After the animated star, choose an appearance and accent, pick an icon, decide which dashboard sections start expanded, and finish setup. You can skip setup or revisit it from **Settings → Replay Welcome**.
+The [redesign branch](https://github.com/jrapf32/Astral/tree/astral) introduces a five-step welcome screen. After the animated star, choose an appearance and accent, pick an icon, decide which dashboard sections start expanded, and finish setup. You can skip setup or revisit it from **Settings → Replay Welcome**.
 
 | Screen | What you’ll find |
 | --- | --- |
