@@ -16,7 +16,10 @@ struct LaraLoaderCapabilities: View {
         return list.isEmpty ? ["Cube"] : list
     }()
 
-    init(session: LoaderSession) {
+    private let showEffectsOnly: Bool
+
+    init(session: LoaderSession, showEffectsOnly: Bool = false) {
+        self.showEffectsOnly = showEffectsOnly
         self.session = session
         let all = Self.cylinderEffects
         let raw = UserDefaults.standard.string(forKey: "CylinderEffect") ?? "Cube"
@@ -63,6 +66,19 @@ struct LaraLoaderCapabilities: View {
     }
 
     var body: some View {
+        if showEffectsOnly {
+            effectPicker
+        } else {
+            hostSections
+        }
+    }
+
+    private var effectPicker: some View {
+        CylinderEffectPicker(effects: Self.cylinderEffects, selection: $cylinderSelection,
+                             failure: failure, onChange: updateCylinderEffect)
+    }
+
+    @ViewBuilder private var hostSections: some View {
         let host = session.host as? LaraTweakHost
         let iconsEnabled = session.configuration.iconsEnabled
         let broken = mgr.sbProc?.isBroken ?? false
@@ -159,9 +175,7 @@ struct LaraLoaderCapabilities: View {
 
         Section {
             NavigationLink {
-                CylinderEffectPicker(effects: Self.cylinderEffects, selection: $cylinderSelection) { selection in
-                    updateCylinderEffect(selection)
-                }
+                effectPicker
             } label: {
                 LabeledContent("Effect", value: cylinder_effect_summary(cylinderSetting))
             }
@@ -267,26 +281,61 @@ struct LaraLoaderCapabilities: View {
 private struct CylinderEffectPicker: View {
     let effects: [String]
     @Binding var selection: Set<String>
+    let failure: String?
     let onChange: (Set<String>) -> Void
+    @State private var query = ""
+    @State private var combining = false
+
+    private var filtered: [String] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? effects : effects.filter {
+            cyl_effect_title($0).localizedCaseInsensitiveContains(term) ||
+            cyl_effect_author($0).localizedCaseInsensitiveContains(term)
+        }
+    }
+
+    private func choose(_ next: Set<String>) {
+        guard !next.isEmpty, next != selection else { return }
+        selection = next
+        onChange(next)
+    }
 
     var body: some View {
         List {
             Section {
-                Text("Choose one effect, or combine several. The effect plays while you swipe between Home Screen pages.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Toggle("Combine", isOn: Binding(get: { combining }, set: { enabled in
+                    combining = enabled
+                    if !enabled, let first = effects.first(where: { selection.contains($0) }) {
+                        choose([first])
+                    }
+                }))
+                if combining {
+                    Button("Select All (\(effects.count))") { choose(Set(effects)) }
+                        .disabled(selection.count == effects.count)
+                }
+                if effects.contains("Cube") {
+                    Button("Reset to Cube") {
+                        combining = false
+                        choose(["Cube"])
+                    }
+                }
+                if let failure {
+                    Text(failure).foregroundStyle(.red)
+                }
+            } footer: {
+                Text(combining
+                     ? "\(selection.count) selected. Turning off Combine keeps the first selected effect in list order."
+                     : "Tap an effect to replace the current selection. Changes are saved immediately.")
             }
-            Section("Effects") {
-                ForEach(effects, id: \.self) { effect in
+            Section("Effects (\(filtered.count))") {
+                if filtered.isEmpty { Text("No matching effects").foregroundStyle(.secondary) }
+                ForEach(filtered, id: \.self) { effect in
                     Button {
-                        var next = selection
-                        if next.contains(effect) {
-                            if next.count > 1 { next.remove(effect) }
+                        if combining {
+                            choose(selection.symmetricDifference([effect]))
                         } else {
-                            next.insert(effect)
+                            choose([effect])
                         }
-                        selection = next
-                        onChange(next)
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -305,11 +354,14 @@ private struct CylinderEffectPicker: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selection.contains(effect) ? .isSelected : [])
                 }
             }
         }
         .astralSurface()
-        .navigationTitle("Cylinder Effect")
+        .onAppear { combining = selection.count > 1 || combining }
+        .searchable(text: $query, prompt: "Effect or author")
+        .navigationTitle("Cylinder Effects")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

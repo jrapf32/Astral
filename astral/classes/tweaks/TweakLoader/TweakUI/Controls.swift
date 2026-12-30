@@ -58,6 +58,8 @@ struct TweakRow: View {
     let expand: () -> Void
     let edit: (@escaping (inout Library) throws -> Void) -> Void
     let export: () -> Void
+    let chooseEffects: () -> Void
+    @AppStorage("CylinderEffect") private var savedEffects = "Cube"
     @State private var removing = false
     private var edited: Bool {
         entry.recipe.controls.contains { !$0.id.valuesEqual(entry.value($0), $0.initial) }
@@ -120,6 +122,24 @@ struct TweakRow: View {
                 .frame(minWidth: 54, minHeight: 44)
                 .accessibilityLabel(entry.recipe.name)
                 .accessibilityIdentifier("enable." + entry.id)
+            }
+            if entry.bundled && entry.id == "lara.cylinder" {
+                Button(action: chooseEffects) {
+                    HStack {
+                        Label("Choose Effects", systemImage: "square.stack.3d.up")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 8)
+                        Text(cylinder_effect_summary(savedEffects))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("cylinder.chooseEffects")
             }
             if open {
                 Divider()

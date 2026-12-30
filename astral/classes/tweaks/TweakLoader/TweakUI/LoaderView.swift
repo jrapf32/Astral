@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private enum Sheet: Identifiable {
-    case create, host, icons, export(URL)
+    case create, host, cylinder, icons, export(URL)
     var id: String { String(describing: self) }
 }
 
@@ -124,6 +124,15 @@ private enum Sheet: Identifiable {
                     show(recipe)
                 }
             case .host: hostPanel
+            case .cylinder:
+                NavigationStack {
+                    LaraLoaderCapabilities(session: session, showEffectsOnly: true)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { sheet = nil }
+                            }
+                        }
+                }
             case .icons: IconBrowser(state: config.snapshot)
             case .export(let url):
                 ExportPicker(file: url) { saved in
@@ -344,7 +353,8 @@ private enum Sheet: Identifiable {
                                         }
                                     },
                                     edit: { change in edit { try change(&$0.library) } },
-                                    export: { export(.recipe(entry)) }
+                                    export: { export(.recipe(entry)) },
+                                    chooseEffects: { sheet = .cylinder }
                                 )
                                 .id(entry.id)
                             }
