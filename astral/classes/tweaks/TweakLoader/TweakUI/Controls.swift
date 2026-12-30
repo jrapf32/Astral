@@ -123,6 +123,13 @@ struct TweakRow: View {
                 .accessibilityLabel(entry.recipe.name)
                 .accessibilityIdentifier("enable." + entry.id)
             }
+            if entry.bundled && entry.id == "lara.milkyway" {
+                Label("Split View is unstable and may not work as expected.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if entry.bundled && entry.id == "lara.cylinder" {
                 Button(action: chooseEffects) {
                     HStack {

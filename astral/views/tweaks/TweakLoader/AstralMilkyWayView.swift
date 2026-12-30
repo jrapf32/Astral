@@ -54,7 +54,12 @@ private struct LaraMilkyWayAppPicker: View {
             Section {
                 Picker("Placement", selection: $placement) {
                     ForEach(MilkyWayPlacement.allCases) { option in
-                        Text(option.title).tag(option)
+                        if option == .floating {
+                            Text(option.title).tag(option)
+                        } else {
+                            Label("\(option.title) (Unstable)", systemImage: "exclamationmark.triangle.fill")
+                                .tag(option)
+                        }
                     }
                 }
                 Toggle("Scale app to window", isOn: $scaleToFit)
