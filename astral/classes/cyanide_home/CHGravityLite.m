@@ -1061,6 +1061,27 @@ static uint64_t gl_find_home_icon_list_view(uint64_t ctrl,
     return gl_find_home_icon_list_view_legacy(ctrl, mgr, iconViewCls);
 }
 
+static bool gl_bundle_for_icon_view(uint64_t view, char *out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!r_is_objc_ptr(view)) return false;
+    static const char *sels[] = {
+        "applicationBundleIdentifier",
+        "applicationBundleIdentifierForShortcuts", NULL
+    };
+    for (int i = 0; sels[i]; i++) {
+        if (!r_responds_main(view, sels[i])) continue;
+        uint64_t ns = r_msg2_main_retained(view, sels[i]);
+        if (!r_is_objc_ptr(ns)) continue;
+        bool ok = r_read_nsstring(ns, out, cap) && out[0] != '\0';
+        gl_release(ns);
+        if (ok) return true;
+        out[0] = '\0';
+    }
+    return false;
+}
+
 static bool gl_item_seen(const uint64_t *items, int count, uint64_t item)
 {
     if (!r_is_objc_ptr(item)) return true;
@@ -1175,7 +1196,19 @@ static int gl_collect_large_item_views(uint64_t listView,
 
         bool isIconView = r_is_objc_ptr(iconViewCls) &&
                           (r_msg2_main(view, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
-        if (isIconView) continue;
+        if (isIconView) {
+            // Widgets can be nested SBIconViews under iOS 26/27 layout
+            // containers and are absent from the list model's icon views.
+            // Collect any large/widget-sized icon view before skipping.
+            bool widgetLike = gl_view_is_widget(view);
+            GL_CGRect iconRect;
+            bool large = gl_large_item_rect(view, overlay, overlayBounds, &iconRect);
+            bool widgetRect = widgetLike && gl_widget_item_rect(view, overlay, overlayBounds, &iconRect);
+            if ((large || widgetRect) && !gl_item_seen(items, existing + added, view)) {
+                items[existing + added++] = view;
+            }
+            continue;
+        }
         if (gl_view_is_decorative(view)) continue;
 
         bool widgetView = gl_view_is_widget(view);
@@ -1259,7 +1292,19 @@ static int gl_collect_sibling_widget_views(uint64_t listView,
             bool isIconView = r_is_objc_ptr(iconViewCls) &&
                 (r_msg2_main(view, "isKindOfClass:", iconViewCls, 0, 0, 0) & 0xff) != 0;
             bool isListView = gl_class_name_contains(view, "SBIconListView");
-            if (isIconView || isListView) continue;
+            if (isListView) continue;
+            if (isIconView) {
+                bool widgetLike = gl_view_is_widget(view);
+                GL_CGRect iconRect;
+                bool large = gl_large_item_rect(view, overlay, overlayBounds, &iconRect);
+                bool widgetRect = widgetLike && gl_widget_item_rect(view, overlay, overlayBounds, &iconRect);
+                if ((large || widgetRect) &&
+                    !gl_item_seen(items, existing + added, view) &&
+                    !gl_view_has_ancestor_in(view, items, existing + added)) {
+                    items[existing + added++] = view;
+                }
+                continue;
+            }
             if (gl_view_is_decorative(view)) continue;
 
             int tag = (int)(r_msg2_main(view, "tag", 0, 0, 0, 0) & 0xffffffffULL);
@@ -1593,6 +1638,15 @@ static bool gl_build_group_snapshot(uint64_t groups,
                 snapshotFails++;
                 continue;
             }
+            char snapBundle[192] = {0};
+            if (gl_bundle_for_icon_view(icon, snapBundle, sizeof(snapBundle))) {
+                uint64_t ns = r_nsstr_retained(snapBundle);
+                if (r_is_objc_ptr(ns)) {
+                    if (r_responds_main(snapshot, "setAccessibilityIdentifier:"))
+                        r_msg2_main(snapshot, "setAccessibilityIdentifier:", ns, 0, 0, 0);
+                    gl_release(ns);
+                }
+            }
             r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
             gl_set_double(icon, "setAlpha:", 0.0);
             gl_set_bool(icon, "setHidden:", true);
@@ -1818,9 +1872,17 @@ static bool gl_build_group_in_place(uint64_t groups,
     uint64_t host = listView;
     uint64_t snapshots = gl_new_remote("NSMutableArray");
     uint64_t hiddenIcons = gl_new_remote("NSMutableArray");
-    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(hiddenIcons)) {
+    uint64_t liveItems = gl_new_remote("NSMutableArray");
+    uint64_t liveParents = gl_new_remote("NSMutableArray");
+    uint64_t liveFrames = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(hiddenIcons) ||
+        !r_is_objc_ptr(liveItems) || !r_is_objc_ptr(liveParents) ||
+        !r_is_objc_ptr(liveFrames)) {
         if (snapshots) gl_release(snapshots);
         if (hiddenIcons) gl_release(hiddenIcons);
+        if (liveItems) gl_release(liveItems);
+        if (liveParents) gl_release(liveParents);
+        if (liveFrames) gl_release(liveFrames);
         return false;
     }
 
@@ -1836,11 +1898,21 @@ static bool gl_build_group_in_place(uint64_t groups,
                                                      iconViews,
                                                      iconCount,
                                                      ICON_CAP);
+    largeItemCount += gl_collect_sibling_widget_views(listView,
+                                                      iconViewCls,
+                                                      listView,
+                                                      pageBounds,
+                                                      iconViews,
+                                                      iconCount + largeItemCount,
+                                                      ICON_CAP);
     int itemCount = iconCount + largeItemCount;
     if (itemCount <= 0) {
         ch_logf("[GRAVITY] live: no SBIconViews or widgets on this page\n");
         gl_release(snapshots);
         gl_release(hiddenIcons);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
         return false;
     }
     for (int i = 0; i < itemCount; i++) {
@@ -1851,27 +1923,58 @@ static bool gl_build_group_in_place(uint64_t groups,
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
         GL_CGRect frame;
         GL_CGRect iconBounds;
-        if (isIcon) {
-            if (!r_is_objc_ptr(parent) || parent != listView ||
-                !gl_get_rect(icon, "frame", &frame) ||
-                !gl_get_rect(icon, "bounds", &iconBounds) ||
-                !gl_rect_valid(frame) || !gl_rect_valid(iconBounds) ||
-                !gl_rect_overlaps_bounds(frame, pageBounds)) {
-                continue;
-            }
-        } else {
-            if (!gl_get_rect(icon, "bounds", &iconBounds) ||
-                !gl_rect_valid(iconBounds) ||
-                !gl_convert_rect_to_view(icon, iconBounds, listView, &frame) ||
-                !gl_rect_valid(frame) ||
-                !gl_rect_overlaps_bounds(frame, pageBounds)) {
-                continue;
+        GL_CGRect originalFrame;
+        if (!r_is_objc_ptr(parent) ||
+            !gl_get_rect(icon, "bounds", &iconBounds) ||
+            !gl_rect_valid(iconBounds) ||
+            !gl_get_rect(icon, "frame", &originalFrame) ||
+            !gl_rect_valid(originalFrame) ||
+            !gl_convert_rect_to_view(icon, iconBounds, listView, &frame) ||
+            !gl_rect_valid(frame) ||
+            !gl_rect_overlaps_bounds(frame, pageBounds)) {
+            continue;
+        }
+        bool widgetItem = !isDock &&
+            (gl_view_is_widget(icon) || frame.w >= 88.0 || frame.h >= 88.0);
+        if (widgetItem) {
+            // Widget snapshots are blank on iOS 26/27 (remote WidgetKit
+            // layer). Keep the live widget view in the page hierarchy and use
+            // it directly as the physics item.
+            uint64_t frameValue = gl_value_with_rect(originalFrame);
+            if (!r_is_objc_ptr(frameValue)) continue;
+            if (r_responds_main(icon, "setTranslatesAutoresizingMaskIntoConstraints:"))
+                gl_set_bool(icon, "setTranslatesAutoresizingMaskIntoConstraints:", true);
+            gl_reset_transform(icon);
+            gl_set_bool(icon, "setHidden:", false);
+            gl_set_double(icon, "setAlpha:", 1.0);
+            gl_array_add(liveItems, icon);
+            gl_array_add(liveParents, parent);
+            gl_array_add(liveFrames, frameValue);
+            if (parent != host) r_msg2_main(host, "addSubview:", icon, 0, 0, 0);
+            gl_set_rect(icon, "setFrame:", frame);
+            gl_array_add(snapshots, icon);
+            added++;
+            continue;
+        }
+        if (!isIcon || parent != listView) continue;
+        GL_CGRect iconFrame;
+        if (!gl_get_rect(icon, "frame", &iconFrame) || !gl_rect_valid(iconFrame) ||
+            !gl_rect_overlaps_bounds(iconFrame, pageBounds)) {
+            continue;
+        }
+        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, iconFrame, true, false);
+        if (!r_is_objc_ptr(snapshot)) continue;
+        char snapBundle[192] = {0};
+        if (gl_bundle_for_icon_view(icon, snapBundle, sizeof(snapBundle))) {
+            uint64_t ns = r_nsstr_retained(snapBundle);
+            if (r_is_objc_ptr(ns)) {
+                if (r_responds_main(snapshot, "setAccessibilityIdentifier:"))
+                    r_msg2_main(snapshot, "setAccessibilityIdentifier:", ns, 0, 0, 0);
+                gl_release(ns);
             }
         }
-        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, frame, true, false);
-        if (!r_is_objc_ptr(snapshot)) continue;
         gl_set_bool(snapshot, "setUserInteractionEnabled:", true);
-        if (isIcon && tapSel && r_responds_main(icon, "performTap")) {
+        if (tapSel && r_responds_main(icon, "performTap")) {
             uint64_t grCls = r_class("UITapGestureRecognizer");
             uint64_t gr = grCls ? r_msg2_main(grCls, "alloc", 0, 0, 0, 0) : 0;
             if (gr) {
@@ -1894,22 +1997,30 @@ static bool gl_build_group_in_place(uint64_t groups,
     if (added <= 0) {
         ch_logf("[GRAVITY] live: no snapshots created in page\n");
         gl_restore_hidden_icons(hiddenIcons);
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
         gl_release(snapshots);
         gl_release(hiddenIcons);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
         return false;
     }
 
     uint64_t animator = gl_animator_for_reference_view(host);
     if (!r_is_objc_ptr(animator)) {
         gl_restore_hidden_icons(hiddenIcons);
-        gl_layout_list_view(listView);
         uint64_t n = gl_array_count(snapshots);
         for (uint64_t i = 0; i < n; i++) {
             uint64_t snap = gl_array_object(snapshots, i);
             if (r_is_objc_ptr(snap)) r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
         }
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_layout_list_view(listView);
         gl_release(snapshots);
         gl_release(hiddenIcons);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
         return false;
     }
 
@@ -1979,29 +2090,39 @@ static bool gl_build_group_in_place(uint64_t groups,
         gl_dict_set(group, "snapshots", snapshots);
         gl_dict_set(group, "copySnapshots", snapshots);
         gl_dict_set(group, "hiddenIcons", hiddenIcons);
+        gl_dict_set(group, "liveItems", liveItems);
+        gl_dict_set(group, "liveParents", liveParents);
+        gl_dict_set(group, "liveFrames", liveFrames);
         gl_dict_set(group, "listView", listView);
         gl_array_add(groups, group);
         gl_release(group);
     } else {
         gl_restore_hidden_icons(hiddenIcons);
-        gl_layout_list_view(listView);
         uint64_t n = gl_array_count(snapshots);
         for (uint64_t i = 0; i < n; i++) {
             uint64_t snap = gl_array_object(snapshots, i);
             if (r_is_objc_ptr(snap)) r_msg2_main(snap, "removeFromSuperview", 0, 0, 0, 0);
         }
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_layout_list_view(listView);
         gl_release(animator);
         gl_release(snapshots);
         gl_release(hiddenIcons);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
         if (pendingBehaviors) gl_release(pendingBehaviors);
         return false;
     }
 
-    ch_logf("[GRAVITY] Captured %s live: %d snapshot(s) page=%0.f×%.0f pt, pending physics\n",
-           isDock ? "dock" : "home screen", added, pageBounds.w, pageBounds.h);
+    ch_logf("[GRAVITY] Captured %s live: %d item(s), %d extra widget(s) page=%0.f×%.0f pt, pending physics\n",
+           isDock ? "dock" : "home screen", added, largeItemCount, pageBounds.w, pageBounds.h);
     gl_release(animator);
     gl_release(snapshots);
     gl_release(hiddenIcons);
+    gl_release(liveItems);
+    gl_release(liveParents);
+    gl_release(liveFrames);
     if (pendingBehaviors) gl_release(pendingBehaviors);
     return true;
 }

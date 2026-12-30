@@ -2,11 +2,28 @@ import Foundation
 
 enum LaraMilkyWayShortcut {
     static let prefix = "com.astral.milkyway.open."
+    static let splitPrefix = "com.astral.milkyway.split."
+
+    enum Action {
+        case open(String)
+        case split(String)
+    }
+
+    static func action(from type: String) -> Action? {
+        if type.hasPrefix(prefix) {
+            let bundle = String(type.dropFirst(prefix.count))
+            return bundle.isEmpty ? nil : .open(bundle)
+        }
+        if type.hasPrefix(splitPrefix) {
+            let bundle = String(type.dropFirst(splitPrefix.count))
+            return bundle.isEmpty ? nil : .split(bundle)
+        }
+        return nil
+    }
 
     static func target(from type: String) -> String? {
-        guard type.hasPrefix(prefix) else { return nil }
-        let bundle = String(type.dropFirst(prefix.count))
-        return bundle.isEmpty ? nil : bundle
+        guard case .open(let bundle) = action(from: type) else { return nil }
+        return bundle
     }
 }
 
@@ -42,6 +59,14 @@ enum LaraMilkyWayController {
         guard !trimmed.isEmpty else { throw LoaderError("Enter an app bundle ID first.") }
         try await run(manager: manager, name: "MilkyWay · Open App") { _ in
             trimmed.withCString { mw_open_app_mode($0, nil, mode, scaleOverride, orientation) }
+        }
+    }
+
+    static func beginSplitTarget(_ bundle: String, manager: laramgr) async throws {
+        let trimmed = bundle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LoaderError("Missing split app bundle ID.") }
+        try await run(manager: manager, name: "MilkyWay · Pick Split App") { _ in
+            trimmed.withCString { mw_begin_split_target($0, nil) }
         }
     }
 

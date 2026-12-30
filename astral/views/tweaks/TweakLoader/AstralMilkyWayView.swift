@@ -13,21 +13,17 @@ struct LaraMilkyWayAccessory: View {
 
 private enum MilkyWayPlacement: Int32, CaseIterable, Identifiable {
     case floating = 0
+    case verticalSplit = 6
+    case horizontalSplit = 7
     case autoSplit = 3
-    case splitTop = 1
-    case splitBottom = 2
-    case splitLeft = 4
-    case splitRight = 5
 
     var id: Int32 { rawValue }
     var title: String {
         switch self {
         case .floating: return "Floating Window"
-        case .autoSplit: return "Split View · Auto"
-        case .splitTop: return "Split View · Top"
-        case .splitBottom: return "Split View · Bottom"
-        case .splitLeft: return "Split View · Left"
-        case .splitRight: return "Split View · Right"
+        case .verticalSplit: return "Vertical Split"
+        case .horizontalSplit: return "Horizontal Split"
+        case .autoSplit: return "Automatic Split"
         }
     }
 }
@@ -66,7 +62,7 @@ private struct LaraMilkyWayAppPicker: View {
             } header: {
                 Text("Zetsu Multitasking")
             } footer: {
-                Text("Split View snaps the padded app into a half-screen pane. Auto fills the next free pane. Landscape rotates the hosted scene; you can also rotate an open window from its blue title-bar control.")
+                Text("Vertical Split places the next app in the left or right half. Horizontal Split places it in the top or bottom half. Automatic Split picks the axis for the current screen orientation. Landscape rotates the hosted scene; you can also rotate an open window from its blue title-bar control.")
             }
 
             Section {

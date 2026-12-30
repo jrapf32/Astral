@@ -153,7 +153,7 @@ struct LaraLoaderCapabilities: View {
             } header: {
                 Text("MilkyWay Reborn")
             } footer: {
-                Text("Zetsu-style split panes, landscape rotation, and show/hide controls. Long-press an app card in the App Switcher, or use Open App in Window above.")
+                Text("Zetsu-style split panes, landscape rotation, and show/hide controls. Hold and drag an app card onto another app in the App Switcher to split them based on device orientation, or use Open App in Window above.")
             }
         }
 

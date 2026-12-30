@@ -16,6 +16,9 @@ typedef enum {
     MWWindowModeSplitAuto   = 3,
     MWWindowModeSplitLeft   = 4,
     MWWindowModeSplitRight  = 5,
+    // Automatic axis splits: pick the next free half of that axis.
+    MWWindowModeVerticalSplit   = 6, // side by side (left / right)
+    MWWindowModeHorizontalSplit = 7, // stacked (top / bottom)
 } MWWindowMode;
 
 bool mw_start(void);
@@ -25,6 +28,8 @@ void mw_forget(void);
 bool mw_open_app(const char *bundleID, const char *sceneID);
 bool mw_open_app_mode(const char *bundleID, const char *sceneID,
                       int mode, int scaleOverride, int orientation);
+bool mw_begin_split_target(const char *bundleID, const char *sceneID);
+void mw_cancel_split_target(void);
 bool mw_rotate_window(const char *bundleID);
 bool mw_set_windows_hidden(bool hidden);
 bool mw_windows_hidden(void);

@@ -33,15 +33,21 @@ final class LaraSceneDelegate: NSObject, UIWindowSceneDelegate {
 
     @discardableResult
     private func handleShortcut(_ item: UIApplicationShortcutItem) -> Bool {
-        guard let target = LaraMilkyWayShortcut.target(from: item.type) else { return false }
+        guard let action = LaraMilkyWayShortcut.action(from: item.type) else { return false }
         guard laramgr.shared.rcready else {
             laramgr.shared.logmsg("(milkyway) shortcut opened before RemoteCall is ready")
             return false
         }
         Task { @MainActor in
             do {
-                laramgr.shared.logmsg("(milkyway) shortcut open \(target)")
-                try await LaraMilkyWayController.openApp(target, manager: laramgr.shared)
+                switch action {
+                case .open(let target):
+                    laramgr.shared.logmsg("(milkyway) shortcut open \(target)")
+                    try await LaraMilkyWayController.openApp(target, manager: laramgr.shared)
+                case .split(let target):
+                    laramgr.shared.logmsg("(milkyway) shortcut split pick \(target)")
+                    try await LaraMilkyWayController.beginSplitTarget(target, manager: laramgr.shared)
+                }
                 // Background activation should leave Astral hidden; only send a
                 // Home press if Astral actually came to the foreground, so an
                 // already-visible Home Screen is not pushed back to page one.
