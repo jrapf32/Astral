@@ -73,6 +73,11 @@ typedef struct {
     uint64_t closeView;
     uint64_t minView;
     uint64_t maxView;
+    uint64_t closeGlyph;
+    uint64_t minGlyph;
+    uint64_t maxGlyph;
+    uint64_t controlsPill;
+    uint64_t pillGesture;
     uint64_t handle;
     uint64_t container;
     uint64_t keyboardWindow;
@@ -89,7 +94,7 @@ typedef struct {
     uint64_t btnHandle;
 
     uint64_t colClose, colMin, colMax, colTitleBar, colTitleLabel;
-    uint64_t colStretch, colMain, colClear, colBorder;
+    uint64_t colStretch, colMain, colClear, colBorder, colPill;
 
     double x, y, w, h;
     double savedX, savedY, savedW, savedH;
@@ -103,11 +108,19 @@ typedef struct {
     bool resizeActive;
     bool btnActive[4];
     double dragStartX, dragStartY;
+    double dragTouchStartX, dragTouchStartY;
     double resizeStartX, resizeStartY, resizeStartW, resizeStartH;
+    double resizeTouchStartX, resizeTouchStartY;
     double lastResizeTX, lastResizeTY;
     double lastHandlePress;
     double lastHandleDown;
     bool handleDragged;
+    bool dragHasLocation;
+    bool resizeHasLocation;
+    bool zoomed;
+    bool controlsExpanded;
+    double controlsDeadline;
+    double zoomX, zoomY, zoomW, zoomH;
 
     MWCGRect theme_closeFrame;
     MWCGRect theme_minFrame;
@@ -164,10 +177,13 @@ static uint64_t g_shortcutMethod = 0;
 static uint64_t g_shortcutOriginalIMP = 0;
 static uint64_t g_shortcutGetterIMP = 0;
 static uint64_t g_shortcutKey = 0;
+static uint64_t g_shortcutItemsOffset = 0;
 static double g_lastShortcutScan = 0;
 static double g_lastShortcutFullScan = 0;
 static uint64_t g_shortcutSeenViews[MW_SHORTCUT_CACHE];
 static char g_shortcutSeenBundles[MW_SHORTCUT_CACHE][192];
+static uint64_t g_shortcutSeenOriginal[MW_SHORTCUT_CACHE];
+static uint64_t g_shortcutSeenFetched[MW_SHORTCUT_CACHE];
 static int g_shortcutSeenNext = 0;
 
 extern uint64_t ch_r_call_addr(int timeout, uint64_t pcAddr, const char *fnName,
@@ -1006,39 +1022,112 @@ static uint64_t mw_new_view_frame(const char *className, MWCGRect frame)
                            &frame, sizeof(frame), NULL, 0, NULL, 0, NULL, 0);
 }
 
-static void mw_style_traffic_light(uint64_t view, double radius)
+static uint64_t mw_new_glass_view(MWCGRect frame)
+{
+    uint64_t glassCls = r_class("UIGlassEffect");
+    uint64_t effectViewCls = r_class("UIVisualEffectView");
+    if (glassCls && effectViewCls &&
+        r_responds_main(glassCls, "effectWithStyle:") &&
+        r_responds_main(effectViewCls, "alloc")) {
+        // UIGlassEffectStyleClear = 1, interactive glass like SpringBoard's pill.
+        uint64_t effect = r_msg2_main(glassCls, "effectWithStyle:", 1, 0, 0, 0);
+        if (r_is_objc_ptr(effect)) {
+            if (r_responds_main(effect, "setInteractive:"))
+                mw_set_bool(effect, "setInteractive:", true);
+            uint64_t alloc = r_msg2_main(effectViewCls, "alloc", 0, 0, 0, 0);
+            if (alloc) {
+                uint64_t view = r_msg2_main(alloc, "initWithEffect:", effect, 0, 0, 0);
+                if (r_is_objc_ptr(view)) {
+                    mw_set_rect(view, "setFrame:", frame);
+                    mw_set_bool(view, "setUserInteractionEnabled:", true);
+                    mw_set_bool(view, "setClipsToBounds:", true);
+                    return view;
+                }
+            }
+        }
+    }
+    return mw_new_view_frame("UIView", frame);
+}
+
+static void mw_style_traffic_light(uint64_t view, uint64_t color, double radius)
 {
     if (!r_is_objc_ptr(view)) return;
     uint64_t layer = mw_msg_object(view, "layer");
     if (!layer) return;
     mw_set_double(layer, "setCornerRadius:", radius);
     mw_set_bool(layer, "setMasksToBounds:", false);
-    mw_set_double(layer, "setBorderWidth:", 1.0);
-    uint64_t white = mw_new_color((MWColor){1.0, 1.0, 1.0, 0.4});
-    if (white) {
-        uint64_t cg = mw_msg_object(white, "CGColor");
-        if (cg) {
-            uint64_t val = cg;
-            r_msg2_main_raw(layer, "setBorderColor:",
-                            &val, sizeof(val), NULL, 0, NULL, 0, NULL, 0);
-        }
-        mw_release(white);
-    }
-    uint64_t black = mw_new_color((MWColor){0, 0, 0, 0.35});
-    if (black) {
-        uint64_t cg = mw_msg_object(black, "CGColor");
+    mw_set_double(layer, "setBorderWidth:", 0.0);
+    if (color) {
+        uint64_t cg = mw_msg_object(color, "CGColor");
         if (cg) {
             uint64_t val = cg;
             r_msg2_main_raw(layer, "setShadowColor:",
                             &val, sizeof(val), NULL, 0, NULL, 0, NULL, 0);
         }
-        mw_release(black);
     }
     mw_set_float(layer, "setShadowOpacity:", 0.35f);
     mw_set_double(layer, "setShadowRadius:", 2.0);
-    MWCGPoint offset = {0.0, 1.0};
+    MWCGPoint offset = {0.0, 1.5};
     r_msg2_main_raw(layer, "setShadowOffset:",
                     &offset, sizeof(offset), NULL, 0, NULL, 0, NULL, 0);
+}
+
+static uint64_t mw_symbol_image(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    uint64_t cls = r_class("UIImage");
+    if (!cls || !r_responds_main(cls, "systemImageNamed:")) return 0;
+    uint64_t ns = mw_temp_nsstring(name);
+    if (!ns) return 0;
+    uint64_t image = r_msg2_main(cls, "systemImageNamed:", ns, 0, 0, 0);
+    r_release(ns);
+    if (!r_is_objc_ptr(image)) return 0;
+    if (r_responds_main(image, "imageWithRenderingMode:")) {
+        uint64_t templateImage = r_msg2_main(image, "imageWithRenderingMode:", 2, 0, 0, 0);
+        if (r_is_objc_ptr(templateImage)) image = templateImage;
+    }
+    return mw_retain(image);
+}
+
+static uint64_t mw_add_control_glyph(uint64_t control, MWCGRect controlFrame,
+                                     const char *primarySymbol, const char *fallbackSymbol)
+{
+    if (!r_is_objc_ptr(control)) return 0;
+    uint64_t image = mw_symbol_image(primarySymbol);
+    if (!image && fallbackSymbol) image = mw_symbol_image(fallbackSymbol);
+    if (!image) return 0;
+    double side = fmin(controlFrame.w, controlFrame.h);
+    double inset = fmax(3.0, side * 0.25);
+    MWCGRect glyphFrame = {inset, inset,
+                           fmax(0.0, controlFrame.w - 2.0 * inset),
+                           fmax(0.0, controlFrame.h - 2.0 * inset)};
+    uint64_t glyph = mw_new_view_frame("UIImageView", glyphFrame);
+    if (!glyph) { mw_release(image); return 0; }
+    mw_set_object(glyph, "setImage:", image);
+    mw_release(image);
+    mw_set_int(glyph, "setContentMode:", 1);
+    mw_set_bool(glyph, "setUserInteractionEnabled:", false);
+    uint64_t tint = mw_new_color((MWColor){0.0, 0.0, 0.0, 0.58});
+    if (tint) {
+        mw_set_object(glyph, "setTintColor:", tint);
+        mw_release(tint);
+    }
+    r_msg2_main(control, "addSubview:", glyph, 0, 0, 0);
+    return glyph; // +1 from alloc/init
+}
+
+static void mw_update_zoom_glyph(MWWindow *win)
+{
+    if (!win || !win->maxGlyph) return;
+    uint64_t image = win->zoomed
+        ? mw_symbol_image("arrow.down.right.and.arrow.up.left")
+        : mw_symbol_image("arrow.up.left.and.arrow.down.right");
+    if (!image && win->zoomed) image = mw_symbol_image("arrow.down.left.and.arrow.up.right");
+    if (!image && !win->zoomed) image = mw_symbol_image("arrow.up.right.and.arrow.down.left");
+    if (image) {
+        mw_set_object(win->maxGlyph, "setImage:", image);
+        mw_release(image);
+    }
 }
 
 static uint64_t mw_new_window(MWCGRect frame)
@@ -1059,26 +1148,26 @@ static uint64_t mw_new_window(MWCGRect frame)
 static void mw_theme_defaults(MWTheme *t)
 {
     memset(t, 0, sizeof(*t));
-    t->closeColor = (MWColor){1.0, 0.37, 0.34, 1.0};
-    t->minColor = (MWColor){1.0, 0.76, 0.22, 1.0};
-    t->maxColor = (MWColor){0.22, 0.82, 0.34, 1.0};
-    t->titleBarColor = (MWColor){0.95, 0.95, 0.96, 1.0};
+    t->closeColor = (MWColor){1.0, 0.27, 0.23, 1.0};
+    t->minColor = (MWColor){1.0, 0.78, 0.04, 1.0};
+    t->maxColor = (MWColor){0.18, 0.78, 0.32, 1.0};
+    t->titleBarColor = (MWColor){0.96, 0.96, 0.97, 1.0};
     t->titleLabelColor = (MWColor){0.33, 0.33, 0.33, 1.0};
     t->stretchColor = (MWColor){0.5, 0.5, 0.5, 0.25};
-    t->closeFrame = (MWCGRect){10, 6, 18, 18};
-    t->minFrame = (MWCGRect){34, 6, 18, 18};
-    t->maxFrame = (MWCGRect){58, 6, 18, 18};
+    t->closeFrame = (MWCGRect){8, 4, 16, 16};
+    t->minFrame = (MWCGRect){28, 4, 16, 16};
+    t->maxFrame = (MWCGRect){48, 4, 16, 16};
     t->stretchFrame = (MWCGRect){76, 0, 24, 24};
     t->titleLabelFrame = (MWCGRect){44, 0, 44, 24};
-    t->closeRadius = 9;
-    t->minRadius = 9;
-    t->maxRadius = 9;
+    t->closeRadius = 8;
+    t->minRadius = 8;
+    t->maxRadius = 8;
     t->stretchRadius = 5;
     t->closeRight = false;
     t->minRight = false;
     t->maxRight = false;
     t->stretchRight = true;
-    t->titleBarHeight = 30;
+    t->titleBarHeight = 24;
     t->titleLabelFontSize = 12;
 }
 
@@ -1388,50 +1477,66 @@ static void mw_layout_window_geometry(MWWindow *win)
     if (mainH < 0) mainH = 0;
     mw_set_rect(win->mainView, "setFrame:", (MWCGRect){0, titleH, mainW, mainH});
 
-    // Invisible corner and edge handles resize the window by dragging.
-    double minSide = fmin(mainW, mainH);
-    if (mainW > 24 && mainH > 24) {
-        double c = fmin(18.0, fmax(8.0, minSide / 4.0));
-        double e = fmin(8.0, fmax(4.0, minSide / 8.0));
-        double edgeH = fmax(0, mainH - 2.0 * c);
-        double edgeW = fmax(0, mainW - 2.0 * c);
-        MWCGRect handles[MW_RESIZE_HANDLES] = {
-            {0, 0, c, c},
-            {mainW - c, 0, c, c},
-            {0, mainH - c, c, c},
-            {mainW - c, mainH - c, c, c},
-            {0, c, e, edgeH},
-            {mainW - e, c, e, edgeH},
-            {c, 0, edgeW, e},
-            {c, mainH - e, edgeW, e}
-        };
-        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
-            if (win->resizeViews[i]) mw_set_rect(win->resizeViews[i], "setFrame:", handles[i]);
-        }
-    } else {
-        for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
-            if (win->resizeViews[i])
-                mw_set_rect(win->resizeViews[i], "setFrame:", (MWCGRect){0, 0, 0, 0});
-        }
+    // Invisible edge and corner handles resize the window by dragging. They
+    // live directly in the window above the content/title bar so touches are
+    // never swallowed by the hosted app scene.
+    double winH = win->h;
+    double corner = 24.0;
+    double edge = 18.0;
+    double bottomEdge = 18.0;
+    double topEdge = 8.0;
+    bool showHandles = showMain && win->w > 120 && winH > titleH + 64;
+    MWCGRect handles[MW_RESIZE_HANDLES] = {0};
+    if (showHandles) {
+        handles[2] = (MWCGRect){0, winH - corner, corner, corner};                 // bottom-left
+        handles[3] = (MWCGRect){win->w - corner, winH - corner, corner, corner};   // bottom-right
+        handles[4] = (MWCGRect){0, titleH, edge, fmax(0, winH - titleH - corner)}; // left
+        handles[5] = (MWCGRect){win->w - edge, titleH, edge, fmax(0, winH - titleH - corner)}; // right
+        handles[6] = (MWCGRect){96, 0, fmax(0, win->w - 96), topEdge};             // top (clear of controls)
+        handles[7] = (MWCGRect){corner, winH - bottomEdge, fmax(0, win->w - 2.0 * corner), bottomEdge}; // bottom
+    }
+    for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
+        if (!win->resizeViews[i]) continue;
+        mw_set_bool(win->resizeViews[i], "setHidden:", !showHandles);
+        mw_set_rect(win->resizeViews[i], "setFrame:", handles[i]);
     }
 
-    // Title bar subviews follow MilkyWay's autoresizing anchors.
-    double barW = win->w;
-    double delta = barW - MW_TITLE_BAR_WIDTH;
-    if (win->closeView) {
-        double x = win->theme_closeRight ? win->theme_closeFrame.x + delta : win->theme_closeFrame.x;
-        mw_set_rect(win->closeView, "setFrame:",
-                    (MWCGRect){x, win->theme_closeFrame.y, win->theme_closeFrame.w, win->theme_closeFrame.h});
+    // Native-style expanding liquid-glass window control pill.
+    bool expanded = win->controlsExpanded;
+    double pillW = expanded ? 76.0 : 52.0;
+    double pillH = expanded ? 24.0 : 22.0;
+    double pillX = 8.0;
+    double pillY = fmax(0.0, (titleH - pillH) / 2.0);
+    if (win->controlsPill) {
+        mw_set_rect(win->controlsPill, "setFrame:", (MWCGRect){pillX, pillY, pillW, pillH});
+        uint64_t pillLayer = mw_msg_object(win->controlsPill, "layer");
+        if (pillLayer) {
+            mw_set_double(pillLayer, "setCornerRadius:", pillH / 2.0);
+            mw_set_bool(pillLayer, "setMasksToBounds:", true);
+        }
     }
-    if (win->minView) {
-        double x = win->theme_minRight ? win->theme_minFrame.x + delta : win->theme_minFrame.x;
-        mw_set_rect(win->minView, "setFrame:",
-                    (MWCGRect){x, win->theme_minFrame.y, win->theme_minFrame.w, win->theme_minFrame.h});
+    double dot = expanded ? 20.0 : 10.0;
+    double dotY = (pillH - dot) / 2.0;
+    double dotX[3];
+    if (expanded) {
+        dotX[0] = 4.0; dotX[1] = 28.0; dotX[2] = 52.0;
+    } else {
+        dotX[0] = 8.0; dotX[1] = 21.0; dotX[2] = 34.0;
     }
-    if (win->maxView) {
-        double x = win->theme_maxRight ? win->theme_maxFrame.x + delta : win->theme_maxFrame.x;
-        mw_set_rect(win->maxView, "setFrame:",
-                    (MWCGRect){x, win->theme_maxFrame.y, win->theme_maxFrame.w, win->theme_maxFrame.h});
+    uint64_t controls[3] = { win->closeView, win->minView, win->maxView };
+    uint64_t glyphs[3] = { win->closeGlyph, win->minGlyph, win->maxGlyph };
+    for (int i = 0; i < 3; i++) {
+        if (controls[i]) {
+            mw_set_rect(controls[i], "setFrame:", (MWCGRect){dotX[i], dotY, dot, dot});
+            uint64_t layer = mw_msg_object(controls[i], "layer");
+            if (layer) mw_set_double(layer, "setCornerRadius:", dot / 2.0);
+        }
+        if (glyphs[i]) {
+            mw_set_bool(glyphs[i], "setHidden:", !expanded);
+            double glyphInset = dot * 0.25;
+            mw_set_rect(glyphs[i], "setFrame:",
+                        (MWCGRect){glyphInset, glyphInset, dot * 0.5, dot * 0.5});
+        }
     }
 
     if (!showMain || mainH < 1 || !win->container) return;
@@ -1581,7 +1686,8 @@ static int mw_shortcut_cache_index(uint64_t view)
     return -1;
 }
 
-static void mw_shortcut_cache_store(uint64_t view, const char *bundleID)
+static void mw_shortcut_cache_store(uint64_t view, const char *bundleID,
+                                    uint64_t original, uint64_t fetched)
 {
     if (!view || !bundleID) return;
     int idx = mw_shortcut_cache_index(view);
@@ -1591,6 +1697,8 @@ static void mw_shortcut_cache_store(uint64_t view, const char *bundleID)
     }
     g_shortcutSeenViews[idx] = view;
     snprintf(g_shortcutSeenBundles[idx], sizeof(g_shortcutSeenBundles[idx]), "%s", bundleID);
+    g_shortcutSeenOriginal[idx] = original;
+    g_shortcutSeenFetched[idx] = fetched;
 }
 
 static void mw_shortcuts_apply_view(uint64_t view, const char *laraID)
@@ -1609,27 +1717,37 @@ static void mw_shortcuts_apply_view(uint64_t view, const char *laraID)
     }
     if (!bundle[0]) return;
 
+    // Read the ivar directly instead of calling the original IMP through
+    // RemoteCall. The original method lives in SpringBoardHome's shared cache
+    // and direct remote calls to its target address can be mis-translated.
+    uint64_t original = g_shortcutItemsOffset
+        ? ch_remote_read64(view + g_shortcutItemsOffset) : 0;
+    uint64_t fetched = 0;
+    if (r_responds_main(view, "fetchedApplicationShortcutItems"))
+        fetched = mw_msg_object(view, "fetchedApplicationShortcutItems");
+
+    int idx = mw_shortcut_cache_index(view);
+    bool originalIsArray = r_is_objc_ptr(original) && mw_kind_of(original, "NSArray");
+    bool fetchedIsArray = r_is_objc_ptr(fetched) && mw_kind_of(fetched, "NSArray");
+    uint64_t source = originalIsArray ? original : (fetchedIsArray ? fetched : 0);
     uint64_t assoc = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
                                   view, g_shortcutKey, 0, 0, 0, 0, 0, 0);
-    int idx = mw_shortcut_cache_index(view);
     if (idx >= 0 && g_shortcutSeenViews[idx] == view &&
         strcmp(g_shortcutSeenBundles[idx], bundle) == 0 &&
+        g_shortcutSeenOriginal[idx] == original &&
+        g_shortcutSeenFetched[idx] == fetched &&
         r_is_objc_ptr(assoc)) {
         return;
     }
 
-    uint64_t original = 0;
-    if (g_shortcutOriginalIMP) {
-        original = ch_r_call_addr(R_TIMEOUT, g_shortcutOriginalIMP,
-                                  "applicationShortcutItems",
-                                  view, g_shortcutKey, 0, 0, 0, 0, 0, 0);
-    }
     uint64_t arrCls = r_class("NSMutableArray");
     uint64_t array = arrCls ? r_msg2_main(arrCls, "new", 0, 0, 0, 0) : 0;
     if (!array) return;
-    if (r_is_objc_ptr(original) && mw_kind_of(original, "NSArray") &&
-        r_responds_main(array, "addObjectsFromArray:")) {
-        r_msg2_main(array, "addObjectsFromArray:", original, 0, 0, 0);
+    // Preserve SpringBoard's current options. SBIconView.applicationShortcutItems
+    // shadows fetchedApplicationShortcutItems when non-nil, so include the
+    // fetched quick actions whenever no explicit items are present yet.
+    if (source && r_responds_main(array, "addObjectsFromArray:")) {
+        r_msg2_main(array, "addObjectsFromArray:", source, 0, 0, 0);
     }
     uint64_t item = mw_shortcut_item_for_bundle(bundle, laraID);
     if (item) {
@@ -1639,7 +1757,7 @@ static void mw_shortcuts_apply_view(uint64_t view, const char *laraID)
     r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
                  view, g_shortcutKey, array, 1, 0, 0, 0, 0);
     mw_release(array);
-    mw_shortcut_cache_store(view, bundle);
+    mw_shortcut_cache_store(view, bundle, original, fetched);
 }
 
 static bool mw_shortcuts_install(void)
@@ -1654,13 +1772,37 @@ static bool mw_shortcuts_install(void)
     if (!method) return false;
     uint64_t getAssoc = mw_remote_symbol("objc_getAssociatedObject");
     if (!getAssoc) return false;
-    uint64_t previous = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
-                                     method, getAssoc, 0, 0, 0, 0, 0, 0);
-    if (!previous) return false;
+    uint64_t original = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                                     method, 0, 0, 0, 0, 0, 0, 0);
+    if (!original) return false;
+    if (original == getAssoc) {
+        // A previous app session may have left the SpringBoard method swizzled.
+        // Recover the original IMP we stashed on the class before hooking.
+        uint64_t stored = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                       cls, sel, 0, 0, 0, 0, 0, 0);
+        if (r_is_objc_ptr(stored) && r_responds_main(stored, "unsignedLongLongValue")) {
+            uint64_t saved = mw_msg_u64(stored, "unsignedLongLongValue");
+            if (saved && saved != getAssoc) original = saved;
+        }
+    } else {
+        uint64_t numCls = r_class("NSNumber");
+        if (numCls && r_responds_main(numCls, "numberWithUnsignedLongLong:")) {
+            uint64_t boxed = r_msg2_main(numCls, "numberWithUnsignedLongLong:",
+                                         original, 0, 0, 0);
+            if (r_is_objc_ptr(boxed)) {
+                r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                             cls, sel, boxed, 1, 0, 0, 0, 0);
+            }
+        }
+        uint64_t previous = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                                         method, getAssoc, 0, 0, 0, 0, 0, 0);
+        if (!previous) return false;
+    }
     g_shortcutMethod = method;
-    g_shortcutOriginalIMP = previous;
+    g_shortcutOriginalIMP = (original && original != getAssoc) ? original : 0;
     g_shortcutGetterIMP = getAssoc;
     g_shortcutKey = sel;
+    g_shortcutItemsOffset = r_class_get_ivar_offset(cls, "_applicationShortcutItems");
     g_shortcutHookInstalled = true;
     g_shortcutMaterialized = false;
     g_lastShortcutScan = 0;
@@ -1668,6 +1810,8 @@ static bool mw_shortcuts_install(void)
     g_shortcutSeenNext = 0;
     memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
     memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+    memset(g_shortcutSeenOriginal, 0, sizeof(g_shortcutSeenOriginal));
+    memset(g_shortcutSeenFetched, 0, sizeof(g_shortcutSeenFetched));
     mw_log("installed home icon shortcut hook");
     return true;
 }
@@ -1681,6 +1825,11 @@ static void mw_shortcuts_uninstall(void)
         if (current == g_shortcutGetterIMP) {
             r_dlsym_call(R_TIMEOUT, "method_setImplementation",
                          g_shortcutMethod, g_shortcutOriginalIMP, 0, 0, 0, 0, 0, 0);
+            uint64_t cls = r_class("SBIconView");
+            if (cls) {
+                r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                             cls, g_shortcutKey, 0, 0, 0, 0, 0, 0);
+            }
         }
     }
     g_shortcutHookInstalled = false;
@@ -1689,15 +1838,18 @@ static void mw_shortcuts_uninstall(void)
     g_shortcutOriginalIMP = 0;
     g_shortcutGetterIMP = 0;
     g_shortcutKey = 0;
+    g_shortcutItemsOffset = 0;
     g_shortcutSeenNext = 0;
     memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
     memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+    memset(g_shortcutSeenOriginal, 0, sizeof(g_shortcutSeenOriginal));
+    memset(g_shortcutSeenFetched, 0, sizeof(g_shortcutSeenFetched));
 }
 
 static void mw_shortcuts_scan(double now)
 {
     if (!g_shortcutHookInstalled) return;
-    if (now - g_lastShortcutScan < 0.5) return;
+    if (now - g_lastShortcutScan < 0.2) return;
     g_lastShortcutScan = now;
 
     char laraID[192] = {0};
@@ -1724,7 +1876,7 @@ static void mw_shortcuts_scan(double now)
     }
     if (buildMissing) g_shortcutMaterialized = true;
 
-    if (now - g_lastShortcutFullScan >= 2.0) {
+    if (now - g_lastShortcutFullScan >= 0.75) {
         g_lastShortcutFullScan = now;
         uint64_t cls = r_class("SBIconView");
         if (cls) {
@@ -1955,6 +2107,7 @@ static void mw_release_window(MWWindow *win, bool sleepScene)
         }
     }
     if (win->panTitle) mw_remove_gesture(win->titleBar, win->panTitle);
+    if (win->pillGesture) mw_remove_gesture(win->controlsPill, win->pillGesture);
     if (win->btnClose) mw_remove_gesture(win->closeView, win->btnClose);
     if (win->btnMin) mw_remove_gesture(win->minView, win->btnMin);
     if (win->btnMax) mw_remove_gesture(win->maxView, win->btnMax);
@@ -1965,11 +2118,12 @@ static void mw_release_window(MWWindow *win, bool sleepScene)
     }
 
     uint64_t releasables[] = {
-        win->panTitle, win->panResize, win->btnClose, win->btnMin, win->btnMax, win->btnHandle,
-        win->label, win->closeView, win->minView, win->maxView, win->handle,
-        win->titleBar, win->mainView, win->container,
+        win->panTitle, win->panResize, win->pillGesture, win->btnClose, win->btnMin, win->btnMax, win->btnHandle,
+        win->label, win->closeGlyph, win->minGlyph, win->maxGlyph,
+        win->closeView, win->minView, win->maxView, win->handle,
+        win->controlsPill, win->titleBar, win->mainView, win->container,
         win->colClose, win->colMin, win->colMax, win->colTitleBar, win->colTitleLabel,
-        win->colStretch, win->colMain, win->colClear, win->colBorder,
+        win->colStretch, win->colMain, win->colClear, win->colBorder, win->colPill,
         win->keyboardWindow, win->assertion, win->referenceView, win->scene, win->window
     };
     for (size_t i = 0; i < sizeof(releasables) / sizeof(releasables[0]); i++)
@@ -1992,11 +2146,14 @@ static void mw_local_forget(void)
     g_shortcutOriginalIMP = 0;
     g_shortcutGetterIMP = 0;
     g_shortcutKey = 0;
+    g_shortcutItemsOffset = 0;
     g_lastShortcutScan = 0;
     g_lastShortcutFullScan = 0;
     g_shortcutSeenNext = 0;
     memset(g_shortcutSeenViews, 0, sizeof(g_shortcutSeenViews));
     memset(g_shortcutSeenBundles, 0, sizeof(g_shortcutSeenBundles));
+    memset(g_shortcutSeenOriginal, 0, sizeof(g_shortcutSeenOriginal));
+    memset(g_shortcutSeenFetched, 0, sizeof(g_shortcutSeenFetched));
 }
 
 static bool mw_sync_session(void)
@@ -2138,6 +2295,7 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
     win->colMain = mw_new_color((MWColor){0.25, 0.25, 0.25, 1.0});
     win->colClear = mw_new_color((MWColor){0, 0, 0, 0});
     win->colBorder = mw_new_color((MWColor){0.5, 0.5, 0.5, 1.0});
+    win->colPill = mw_new_color((MWColor){0.42, 0.42, 0.46, 0.18});
 
     win->window = mw_new_window((MWCGRect){win->x, win->y, win->w, win->h});
     if (!win->window) {
@@ -2152,7 +2310,7 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
     mw_set_int(win->window, "setAutoresizingMask:", 0);
     uint64_t winLayer = mw_msg_object(win->window, "layer");
     if (winLayer) {
-        mw_set_double(winLayer, "setCornerRadius:", 5.0);
+        mw_set_double(winLayer, "setCornerRadius:", 10.0);
         mw_set_bool(winLayer, "setMasksToBounds:", true);
         uint64_t cg = mw_msg_object(win->colBorder, "CGColor");
         if (cg) {
@@ -2177,24 +2335,51 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
         mw_set_int(win->titleBar, "setAutoresizingMask:", 18);
     }
 
-    // macOS-style traffic light controls; no title text.
+    // Native-style expanding liquid-glass window control pill.
+    win->controlsPill = mw_new_glass_view((MWCGRect){8, 1, 52, 22});
+    uint64_t controlParent = win->titleBar;
+    if (win->controlsPill) {
+        controlParent = win->controlsPill;
+        if (r_responds_main(win->controlsPill, "contentView")) {
+            uint64_t contentView = mw_msg_object(win->controlsPill, "contentView");
+            if (r_is_objc_ptr(contentView)) controlParent = contentView;
+        }
+        if (controlParent == win->controlsPill) {
+            // Fallback for systems without UIGlassEffect.
+            mw_set_object(win->controlsPill, "setBackgroundColor:", win->colPill);
+        }
+        mw_set_bool(win->controlsPill, "setClipsToBounds:", true);
+        r_msg2_main(win->titleBar, "addSubview:", win->controlsPill, 0, 0, 0);
+    }
+
+    // iOS 27-style colored window controls with small glyphs; no title text.
     win->closeView = mw_new_view_frame("UIView", theme.closeFrame);
     if (win->closeView) {
         mw_set_object(win->closeView, "setBackgroundColor:", win->colClose);
-        mw_style_traffic_light(win->closeView, fmin(theme.closeFrame.w, theme.closeFrame.h) / 2.0);
-        r_msg2_main(win->titleBar, "addSubview:", win->closeView, 0, 0, 0);
+        mw_style_traffic_light(win->closeView, win->colClose,
+                               fmin(theme.closeFrame.w, theme.closeFrame.h) / 2.0);
+        win->closeGlyph = mw_add_control_glyph(win->closeView, theme.closeFrame,
+                                               "xmark", "xmark.circle.fill");
+        r_msg2_main(controlParent, "addSubview:", win->closeView, 0, 0, 0);
     }
     win->maxView = mw_new_view_frame("UIView", theme.maxFrame);
     if (win->maxView) {
         mw_set_object(win->maxView, "setBackgroundColor:", win->colMax);
-        mw_style_traffic_light(win->maxView, fmin(theme.maxFrame.w, theme.maxFrame.h) / 2.0);
-        r_msg2_main(win->titleBar, "addSubview:", win->maxView, 0, 0, 0);
+        mw_style_traffic_light(win->maxView, win->colMax,
+                               fmin(theme.maxFrame.w, theme.maxFrame.h) / 2.0);
+        win->maxGlyph = mw_add_control_glyph(win->maxView, theme.maxFrame,
+                                             "arrow.up.left.and.arrow.down.right",
+                                             "arrow.up.right.and.arrow.down.left");
+        r_msg2_main(controlParent, "addSubview:", win->maxView, 0, 0, 0);
     }
     win->minView = mw_new_view_frame("UIView", theme.minFrame);
     if (win->minView) {
         mw_set_object(win->minView, "setBackgroundColor:", win->colMin);
-        mw_style_traffic_light(win->minView, fmin(theme.minFrame.w, theme.minFrame.h) / 2.0);
-        r_msg2_main(win->titleBar, "addSubview:", win->minView, 0, 0, 0);
+        mw_style_traffic_light(win->minView, win->colMin,
+                               fmin(theme.minFrame.w, theme.minFrame.h) / 2.0);
+        win->minGlyph = mw_add_control_glyph(win->minView, theme.minFrame,
+                                             "minus", "minus.circle.fill");
+        r_msg2_main(controlParent, "addSubview:", win->minView, 0, 0, 0);
     }
     if (win->titleBar) r_msg2_main(win->window, "addSubview:", win->titleBar, 0, 0, 0);
 
@@ -2223,13 +2408,14 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
         MW_RESIZE_TOP,
         MW_RESIZE_BOTTOM
     };
-    if (win->mainView) {
+    if (win->window) {
         for (int i = 0; i < MW_RESIZE_HANDLES; i++) {
             uint64_t handle = mw_new_view_frame("UIView", (MWCGRect){0, 0, 0, 0});
             if (!handle) continue;
             mw_set_object(handle, "setBackgroundColor:", win->colClear);
             mw_set_int(handle, "setAutoresizingMask:", 0);
-            r_msg2_main(win->mainView, "addSubview:", handle, 0, 0, 0);
+            // Keep the edge strips above the title bar and hosted content.
+            r_msg2_main(win->window, "addSubview:", handle, 0, 0, 0);
             win->resizeViews[i] = handle;
             win->resizeDirs[i] = kResizeDirs[i];
         }
@@ -2255,8 +2441,17 @@ static bool mw_create_window(const char *bundleID, const char *sceneID)
         win->btnMin = mw_make_gesture("UILongPressGestureRecognizer", win->minView, action, win->minView, 0.0);
     if (win->maxView && action)
         win->btnMax = mw_make_gesture("UILongPressGestureRecognizer", win->maxView, action, win->maxView, 0.0);
+    if (win->controlsPill && action) {
+        win->pillGesture = mw_make_gesture("UILongPressGestureRecognizer",
+                                           win->controlsPill, action,
+                                           win->controlsPill, 0.0);
+    }
 
     mw_layout_window_geometry(win);
+    if (win->pillGesture) mw_set_bool(win->pillGesture, "setEnabled:", true);
+    if (win->btnClose) mw_set_bool(win->btnClose, "setEnabled:", false);
+    if (win->btnMin) mw_set_bool(win->btnMin, "setEnabled:", false);
+    if (win->btnMax) mw_set_bool(win->btnMax, "setEnabled:", false);
     mw_update_layers(win, true);
     if (win->container) {
         uint64_t subs = mw_msg_retained(win->container, "subviews");
@@ -2369,9 +2564,31 @@ static void mw_scale_control(uint64_t view, bool pressed)
 {
     if (!r_is_objc_ptr(view)) return;
     MWAffine t = pressed
-        ? (MWAffine){1.32, 0, 0, 1.32, 0, 0}
+        ? (MWAffine){1.42, 0, 0, 1.42, 0, 0}
         : (MWAffine){1, 0, 0, 1, 0, 0};
     mw_set_affine(view, "setTransform:", t);
+}
+
+static void mw_set_controls_expanded(MWWindow *win, bool expanded)
+{
+    if (!win || !win->used || win->controlsExpanded == expanded) return;
+    win->controlsExpanded = expanded;
+    win->controlsDeadline = expanded ? mw_now() + 4.0 : 0.0;
+    if (win->pillGesture) mw_set_bool(win->pillGesture, "setEnabled:", !expanded);
+    if (win->btnClose) mw_set_bool(win->btnClose, "setEnabled:", expanded);
+    if (win->btnMin) mw_set_bool(win->btnMin, "setEnabled:", expanded);
+    if (win->btnMax) mw_set_bool(win->btnMax, "setEnabled:", expanded);
+    mw_layout_window_geometry(win);
+}
+
+static void mw_handle_pill_gesture(MWWindow *win, uint64_t gesture)
+{
+    if (!win || !win->used || !r_is_objc_ptr(gesture)) return;
+    int64_t state = (int64_t)r_msg2_main(gesture, "state", 0, 0, 0, 0);
+    if (state == 1 || state == 2) {
+        if (!win->controlsExpanded) mw_set_controls_expanded(win, true);
+        else win->controlsDeadline = mw_now() + 4.0;
+    }
 }
 
 static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
@@ -2383,6 +2600,12 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
         if (state == 1 || state == 2) {
             if (!win->btnActive[which]) {
                 win->btnActive[which] = true;
+                if (!win->controlsExpanded) {
+                    // First tap expands the pill; tap again to activate.
+                    mw_set_controls_expanded(win, true);
+                    return;
+                }
+                win->controlsDeadline = mw_now() + 4.0;
                 mw_scale_control(control, true);
                 if (which == 0) { // close
                     char bundle[192];
@@ -2409,12 +2632,22 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
                     if (win->used && win->btnActive[which])
                         mw_scale_control(control, true);
                     mw_bring_to_front(win);
-                } else if (which == 2) { // maximize
+                } else if (which == 2) { // zoom / unzoom
                     mw_scale_control(control, false);
-                    MWCGRect screen = mw_screen_rect();
-                    win->x = screen.x; win->y = screen.y;
-                    win->w = screen.w; win->h = screen.h;
+                    if (!win->zoomed) {
+                        win->zoomX = win->x; win->zoomY = win->y;
+                        win->zoomW = win->w; win->zoomH = win->h;
+                        MWCGRect screen = mw_screen_rect();
+                        win->x = screen.x; win->y = screen.y;
+                        win->w = screen.w; win->h = screen.h;
+                        win->zoomed = true;
+                    } else {
+                        win->x = win->zoomX; win->y = win->zoomY;
+                        win->w = win->zoomW; win->h = win->zoomH;
+                        win->zoomed = false;
+                    }
                     win->open = true;
+                    mw_update_zoom_glyph(win);
                     mw_layout_window_geometry(win);
                     mw_update_layers(win, false);
                     if (win->used && win->btnActive[which])
@@ -2443,16 +2676,36 @@ static void mw_handle_gesture_state(MWWindow *win, uint64_t gesture, int which)
             win->dragActive = true;
             win->dragStartX = win->x;
             win->dragStartY = win->y;
+            MWCGPoint loc = {0, 0};
+            win->dragHasLocation = mw_get_point(gesture, "locationInView:",
+                                                win->referenceView, &loc);
+            if (win->dragHasLocation) {
+                win->dragTouchStartX = loc.x;
+                win->dragTouchStartY = loc.y;
+            }
             mw_bring_to_front(win);
         } else if (changed && win->dragActive) {
-            MWCGPoint t = {0, 0};
-            if (mw_get_point(gesture, "translationInView:", win->referenceView, &t)) {
-                win->x = win->dragStartX + t.x;
-                win->y = win->dragStartY + t.y;
+            MWCGPoint loc = {0, 0};
+            double dx = 0, dy = 0;
+            bool got = false;
+            if (win->dragHasLocation &&
+                mw_get_point(gesture, "locationInView:", win->referenceView, &loc)) {
+                dx = loc.x - win->dragTouchStartX;
+                dy = loc.y - win->dragTouchStartY;
+                got = true;
+            } else if (mw_get_point(gesture, "translationInView:", win->referenceView, &loc)) {
+                dx = loc.x;
+                dy = loc.y;
+                got = true;
+            }
+            if (got) {
+                win->x = win->dragStartX + dx;
+                win->y = win->dragStartY + dy;
                 mw_layout_window_geometry(win);
             }
         } else if (ended) {
             win->dragActive = false;
+            win->dragHasLocation = false;
         }
     }
 }
@@ -2470,10 +2723,34 @@ static void mw_handle_resize_gesture(MWWindow *win, int index)
         win->resizeStartY = win->y;
         win->resizeStartW = win->w;
         win->resizeStartH = win->h;
+        MWCGPoint loc = {0, 0};
+        win->resizeHasLocation = mw_get_point(gesture, "locationInView:",
+                                              win->referenceView, &loc);
+        if (win->resizeHasLocation) {
+            win->resizeTouchStartX = loc.x;
+            win->resizeTouchStartY = loc.y;
+        }
+        win->lastResizeTX = 0;
+        win->lastResizeTY = 0;
         mw_bring_to_front(win);
     } else if (state == 2 && win->resizeActive && win->resizeActiveIndex == index) {
-        MWCGPoint t = {0, 0};
-        if (!mw_get_point(gesture, "translationInView:", win->referenceView, &t)) return;
+        MWCGPoint loc = {0, 0};
+        double dx = 0, dy = 0;
+        bool got = false;
+        if (win->resizeHasLocation &&
+            mw_get_point(gesture, "locationInView:", win->referenceView, &loc)) {
+            dx = loc.x - win->resizeTouchStartX;
+            dy = loc.y - win->resizeTouchStartY;
+            got = true;
+        } else if (mw_get_point(gesture, "translationInView:", win->referenceView, &loc)) {
+            dx = loc.x;
+            dy = loc.y;
+            got = true;
+        }
+        if (!got) return;
+        if (fabs(dx - win->lastResizeTX) < 0.01 && fabs(dy - win->lastResizeTY) < 0.01) return;
+        win->lastResizeTX = dx;
+        win->lastResizeTY = dy;
         int dir = win->resizeDirs[index];
         double minW = 160.0;
         double minH = win->titleH + 80.0;
@@ -2482,19 +2759,19 @@ static void mw_handle_resize_gesture(MWWindow *win, int index)
         double nw = win->resizeStartW;
         double nh = win->resizeStartH;
         if (dir & MW_RESIZE_LEFT) {
-            nw = win->resizeStartW - t.x;
+            nw = win->resizeStartW - dx;
             if (nw < minW) nw = minW;
             nx = win->resizeStartX + (win->resizeStartW - nw);
         } else if (dir & MW_RESIZE_RIGHT) {
-            nw = win->resizeStartW + t.x;
+            nw = win->resizeStartW + dx;
             if (nw < minW) nw = minW;
         }
         if (dir & MW_RESIZE_TOP) {
-            nh = win->resizeStartH - t.y;
+            nh = win->resizeStartH - dy;
             if (nh < minH) nh = minH;
             ny = win->resizeStartY + (win->resizeStartH - nh);
         } else if (dir & MW_RESIZE_BOTTOM) {
-            nh = win->resizeStartH + t.y;
+            nh = win->resizeStartH + dy;
             if (nh < minH) nh = minH;
         }
         win->x = nx;
@@ -2503,8 +2780,10 @@ static void mw_handle_resize_gesture(MWWindow *win, int index)
         win->h = nh;
         mw_layout_window_geometry(win);
     } else if (state == 3 || state == 4 || state == 5) {
-        if (win->resizeActive && win->resizeActiveIndex == index)
+        if (win->resizeActive && win->resizeActiveIndex == index) {
             win->resizeActive = false;
+            win->resizeHasLocation = false;
+        }
     }
 }
 
@@ -2553,6 +2832,8 @@ static void mw_tick_window(MWWindow *win, double now)
 
     if (win->panTitle) mw_handle_gesture_state(win, win->panTitle, 4);
     if (!win->used) return;
+    if (win->pillGesture) mw_handle_pill_gesture(win, win->pillGesture);
+    if (!win->used) return;
     if (win->btnClose) mw_handle_gesture_state(win, win->btnClose, 0);
     if (!win->used) return;
     if (win->btnMin) mw_handle_gesture_state(win, win->btnMin, 1);
@@ -2563,6 +2844,10 @@ static void mw_tick_window(MWWindow *win, double now)
         if (!win->resizeGestures[i]) continue;
         mw_handle_resize_gesture(win, i);
         if (!win->used) return;
+    }
+    if (win->used && win->controlsExpanded && now >= win->controlsDeadline &&
+        !win->btnActive[0] && !win->btnActive[1] && !win->btnActive[2]) {
+        mw_set_controls_expanded(win, false);
     }
 }
 

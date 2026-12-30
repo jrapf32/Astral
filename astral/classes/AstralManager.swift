@@ -737,6 +737,7 @@ final class laramgr: ObservableObject {
         }
         
         rcrunning = true
+        rcfailed = false
         rcLastError = nil
         logmsg("initializing remote call on \(process)...")
         laraDiskDiag.log("rcinit \(process) start")
