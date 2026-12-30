@@ -1,5 +1,10 @@
 import Foundation
 
+enum LaraMilkyWayFeatures {
+    /// Must match MW_SPLITS_ENABLED in MilkyWayTweak.m.
+    static let splitsEnabled = false
+}
+
 enum LaraMilkyWayShortcut {
     static let prefix = "com.astral.milkyway.open."
     static let splitPrefix = "com.astral.milkyway.split."
@@ -14,7 +19,7 @@ enum LaraMilkyWayShortcut {
             let bundle = String(type.dropFirst(prefix.count))
             return bundle.isEmpty ? nil : .open(bundle)
         }
-        if type.hasPrefix(splitPrefix) {
+        if LaraMilkyWayFeatures.splitsEnabled && type.hasPrefix(splitPrefix) {
             let bundle = String(type.dropFirst(splitPrefix.count))
             return bundle.isEmpty ? nil : .split(bundle)
         }
@@ -63,6 +68,9 @@ enum LaraMilkyWayController {
     }
 
     static func beginSplitTarget(_ bundle: String, manager: laramgr) async throws {
+        guard LaraMilkyWayFeatures.splitsEnabled else {
+            throw LoaderError("Split View is disabled.")
+        }
         let trimmed = bundle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LoaderError("Missing split app bundle ID.") }
         try await run(manager: manager, name: "MilkyWay · Pick Split App") { _ in

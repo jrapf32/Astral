@@ -54,7 +54,7 @@ private struct LaraMilkyWayAppPicker: View {
             Section {
                 Picker("Placement", selection: $placement) {
                     ForEach(MilkyWayPlacement.allCases) { option in
-                        if option == .floating {
+                        if option == .floating || !LaraMilkyWayFeatures.splitsEnabled {
                             Text(option.title).tag(option)
                         } else {
                             Label("\(option.title) (Unstable)", systemImage: "exclamationmark.triangle.fill")
