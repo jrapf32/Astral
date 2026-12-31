@@ -9,7 +9,7 @@ public struct LoaderError: LocalizedError {
 /// Each setting is also the key used in a Cyanide @param declaration.
 public enum Setting: String, CaseIterable, Codable, Sendable {
     case accent, compact, dark, radius, scale, hideLabels, grayscale, columns, bounce
-    case flakes, speed, snowColor, lift, rotation, reverse, gravity, tilt, dockPhysics
+    case flakes, speed, snowColor, lift, rotation, reverse, gravity, tilt, dockPhysics, controlCenterPhysics
     case milkyway
 
     public enum Control: Equatable, Sendable {

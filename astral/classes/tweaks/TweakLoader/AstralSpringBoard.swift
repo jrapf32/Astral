@@ -91,7 +91,7 @@ struct LaraSpringBoard: LaraEffectRunner {
             work = { _ in
                 guard let config else { return ch_gravity_stop() }
                 guard ch_gravity_apply_ex(config.includeDock, rotation, config.magnitude, bounce, friction,
-                                          resistance, angular, explosion) else { return false }
+                                          resistance, angular, explosion, config.includeControlCenter) else { return false }
                 guard ch_gravity_update_angle(config.angle, config.magnitude) else { return false }
                 // Gravity snapshots are added inside each page layer after
                 // Cylinder baked its table. Rebind Cylinder's existing

@@ -41,6 +41,7 @@ typedef struct {
     double resistance;
     double angularResistance;
     double explosionForce;
+    bool includeControlCenter;
 } CHGravityConfig;
 
 typedef NS_ENUM(NSInteger, CHSBMatMode) {
@@ -163,7 +164,8 @@ void ch_autoclose_forget(void);
 // Gravity Lite
 bool ch_gravity_apply(CHGravityConfig config);
 bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude, double bounce,
-                         double friction, double resistance, double angularResistance, double explosionForce);
+                         double friction, double resistance, double angularResistance, double explosionForce,
+                         bool includeControlCenter);
 bool ch_gravity_stop(void);
 bool ch_gravity_start_pending(void);
 bool ch_gravity_set_accelerometer_angle(double angle);

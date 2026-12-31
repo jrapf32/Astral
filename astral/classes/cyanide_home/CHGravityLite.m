@@ -11,6 +11,7 @@
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#import <time.h>
 #import <unistd.h>
 
 typedef struct {
@@ -41,16 +42,32 @@ typedef struct {
     double right;
 } GL_UIEdgeInsets;
 
-// Up to 64 collected pages, a separately resolved current page and the Dock.
-enum { GL_GROUP_CAP = 66 };
+// Up to 64 collected pages, a separately resolved current page, the Dock and
+// the live Control Center capture.
+enum { GL_GROUP_CAP = 68 };
 static uint64_t s_gravity_ptrs[GL_GROUP_CAP];
 static volatile int s_gravity_ptr_count = 0;
 static volatile bool s_gravity_animation_active = false;
 static double s_gravity_magnitude = 1.0;
 static double s_gravity_angle = M_PI_2;
 static int s_gravity_last_device_orientation = 1;
+// Control Center is captured lazily while it is presented. SpringBoard has a
+// single Gravity session, so the active settings can live here for the poll
+// callback to reuse when the overlay opens.
+static CHGravityConfig s_cc_config;
+static bool s_cc_enabled = false;
+static bool s_cc_presented = false;
+static int s_cc_attempts = 0;
+static double s_cc_last_attempt = 0.0;
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
 static const double kGravityLiteSnapshotScale = 1.22;
+
+static double gl_monotonic_seconds(void)
+{
+    struct timespec ts = {0, 0};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
 
 static uint64_t gl_safe_msg(uint64_t obj, const char *selName,
                             uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
@@ -408,6 +425,48 @@ static void gl_reset_transform(uint64_t view)
                     NULL, 0, NULL, 0, NULL, 0);
 }
 
+static bool gl_get_transform(uint64_t view, GL_CGAffineTransform *out)
+{
+    if (!r_is_objc_ptr(view) || !out || !r_responds_main(view, "transform")) return false;
+    memset(out, 0, sizeof(*out));
+    return r_msg2_main_struct_ret(view, "transform",
+                                  out, sizeof(*out),
+                                  NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+}
+
+static bool gl_transform_is_identity(GL_CGAffineTransform t)
+{
+    return fabs(t.a - 1.0) < 0.0001 && fabs(t.b) < 0.0001 &&
+           fabs(t.c) < 0.0001 && fabs(t.d - 1.0) < 0.0001 &&
+           fabs(t.tx) < 0.0001 && fabs(t.ty) < 0.0001;
+}
+
+static uint64_t gl_value_with_transform(GL_CGAffineTransform transform)
+{
+    uint64_t cls = r_class("NSValue");
+    if (!r_is_objc_ptr(cls)) return 0;
+    return r_msg2_main_raw(cls, "valueWithCGAffineTransform:",
+                           &transform, sizeof(transform),
+                           NULL, 0, NULL, 0, NULL, 0);
+}
+
+static bool gl_transform_from_value(uint64_t value, GL_CGAffineTransform *out)
+{
+    if (!r_is_objc_ptr(value) || !out) return false;
+    memset(out, 0, sizeof(*out));
+    return r_msg2_main_struct_ret(value, "CGAffineTransformValue",
+                                  out, sizeof(*out),
+                                  NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+}
+
+static void gl_set_transform(uint64_t view, GL_CGAffineTransform transform)
+{
+    if (!r_is_objc_ptr(view) || !r_responds_main(view, "setTransform:")) return;
+    r_msg2_main_raw(view, "setTransform:",
+                    &transform, sizeof(transform),
+                    NULL, 0, NULL, 0, NULL, 0);
+}
+
 static void gl_layout_list_view(uint64_t listView)
 {
     if (!r_is_objc_ptr(listView)) return;
@@ -696,6 +755,61 @@ static int gl_restore_live_items(uint64_t items, uint64_t parents, uint64_t fram
         restored++;
     }
     return restored;
+}
+
+static void gl_relayout_live_parents(uint64_t parents)
+{
+    uint64_t count = gl_array_count(parents);
+    if (count > 256) count = 256;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t parent = gl_array_object(parents, i);
+        if (!r_is_objc_ptr(parent)) continue;
+        if (r_responds_main(parent, "setNeedsLayout"))
+            r_msg2_main(parent, "setNeedsLayout", 0, 0, 0, 0);
+        if (r_responds_main(parent, "layoutIfNeeded"))
+            r_msg2_main(parent, "layoutIfNeeded", 0, 0, 0, 0);
+    }
+}
+
+static void gl_restore_live_mask_flags(uint64_t views)
+{
+    uint64_t count = gl_array_count(views);
+    if (count > 256) count = 256;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t view = gl_array_object(views, i);
+        if (!r_is_objc_ptr(view)) continue;
+        if (r_responds_main(view, "setTranslatesAutoresizingMaskIntoConstraints:"))
+            gl_set_bool(view, "setTranslatesAutoresizingMaskIntoConstraints:", false);
+    }
+}
+
+static void gl_restore_live_transforms(uint64_t views, uint64_t transforms)
+{
+    uint64_t count = gl_array_count(views);
+    uint64_t transformCount = gl_array_count(transforms);
+    if (count > transformCount) count = transformCount;
+    if (count > 256) count = 256;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t view = gl_array_object(views, i);
+        uint64_t value = gl_array_object(transforms, i);
+        GL_CGAffineTransform transform;
+        if (!r_is_objc_ptr(view) || !gl_transform_from_value(value, &transform)) continue;
+        gl_set_transform(view, transform);
+    }
+}
+
+// Control Center modules are captured as snapshots or moved while visible;
+// only their alpha/hidden state is changed, so leave their transforms alone.
+static void gl_restore_hidden_views(uint64_t views)
+{
+    uint64_t count = gl_array_count(views);
+    if (count > 256) count = 256;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t view = gl_array_object(views, i);
+        if (!r_is_objc_ptr(view)) continue;
+        gl_set_double(view, "setAlpha:", 1.0);
+        gl_set_bool(view, "setHidden:", false);
+    }
 }
 
 static int gl_cleanup_gravity_overlays_in_window(uint64_t window, uint64_t uiViewCls)
@@ -2073,10 +2187,742 @@ static bool gl_build_group(uint64_t groups,
     return gl_build_group_in_place(groups, listView, iconViewCls, config, isDock);
 }
 
+// MARK: - Control Center physics
+
+static void gl_register_gravity_behavior(uint64_t gravity)
+{
+    if (!r_is_objc_ptr(gravity)) return;
+    int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
+    // Reuse slots left by a previous Control Center capture so repeatedly
+    // opening and closing Control Center does not exhaust the table.
+    for (int i = 0; i < count; i++) {
+        if (__atomic_load_n(&s_gravity_ptrs[i], __ATOMIC_SEQ_CST) == 0) {
+            __atomic_store_n(&s_gravity_ptrs[i], gravity, __ATOMIC_SEQ_CST);
+            return;
+        }
+    }
+    if (count < GL_GROUP_CAP) {
+        __atomic_store_n(&s_gravity_ptrs[count], gravity, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&s_gravity_ptr_count, count + 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+static void gl_unregister_gravity_behavior(uint64_t gravity)
+{
+    if (!r_is_objc_ptr(gravity)) return;
+    int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
+    for (int i = 0; i < count; i++) {
+        if (__atomic_load_n(&s_gravity_ptrs[i], __ATOMIC_RELAXED) == gravity)
+            __atomic_store_n(&s_gravity_ptrs[i], (uint64_t)0, __ATOMIC_SEQ_CST);
+    }
+}
+
+static uint64_t gl_control_center_controller(bool createIfNeeded)
+{
+    uint64_t cls = r_class("SBControlCenterController");
+    if (!r_is_objc_ptr(cls)) return 0;
+    uint64_t ctrl = gl_safe_msg(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(ctrl) && createIfNeeded)
+        ctrl = gl_safe_msg(cls, "sharedInstance", 0, 0, 0, 0);
+    return ctrl;
+}
+
+static bool gl_control_center_is_presented(uint64_t ctrl)
+{
+    if (!r_is_objc_ptr(ctrl)) return false;
+    if (r_responds_main(ctrl, "isPresented"))
+        return (r_msg2_main(ctrl, "isPresented", 0, 0, 0, 0) & 0xff) != 0;
+    uint64_t vc = gl_safe_msg(ctrl, "viewController", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(vc)) vc = gl_safe_msg(ctrl, "_viewController", 0, 0, 0, 0);
+    if (r_is_objc_ptr(vc) && r_responds_main(vc, "isActive"))
+        return (r_msg2_main(vc, "isActive", 0, 0, 0, 0) & 0xff) != 0;
+    uint64_t window = gl_safe_msg(ctrl, "window", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(window)) window = gl_safe_msg(ctrl, "_window", 0, 0, 0, 0);
+    return r_is_objc_ptr(window) && !gl_view_is_hidden(window);
+}
+
+static bool gl_control_center_is_dismissing(uint64_t ctrl)
+{
+    if (!r_is_objc_ptr(ctrl)) return false;
+    if (!r_responds_main(ctrl, "isPresentedOrDismissing") ||
+        !r_responds_main(ctrl, "isPresented")) return false;
+    bool presentedOrDismissing =
+        (r_msg2_main(ctrl, "isPresentedOrDismissing", 0, 0, 0, 0) & 0xff) != 0;
+    bool presented = (r_msg2_main(ctrl, "isPresented", 0, 0, 0, 0) & 0xff) != 0;
+    return presentedOrDismissing && !presented;
+}
+
+static bool gl_cc_window_like(uint64_t window)
+{
+    if (!r_is_objc_ptr(window)) return false;
+    if (gl_class_name_contains(window, "ControlCenter") ||
+        gl_class_name_contains(window, "CCUI")) return true;
+    uint64_t rootVC = gl_safe_msg(window, "rootViewController", 0, 0, 0, 0);
+    if (r_is_objc_ptr(rootVC) &&
+        (gl_class_name_contains(rootVC, "ControlCenter") ||
+         gl_class_name_contains(rootVC, "CCUI"))) return true;
+    return false;
+}
+
+static int gl_control_center_roots(uint64_t *roots, int cap, uint64_t *hostOut)
+{
+    if (!roots || cap <= 0) return 0;
+    int n = 0;
+    uint64_t window = 0;
+    uint64_t ctrl = gl_control_center_controller(false);
+    if (r_is_objc_ptr(ctrl)) {
+        window = gl_safe_msg(ctrl, "window", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(window)) window = gl_safe_msg(ctrl, "_controlCenterWindow", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(window)) window = gl_safe_msg(ctrl, "_window", 0, 0, 0, 0);
+        uint64_t vc = gl_safe_msg(ctrl, "viewController", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(vc)) vc = gl_safe_msg(ctrl, "_viewController", 0, 0, 0, 0);
+        uint64_t rootView = r_is_objc_ptr(vc) ? gl_safe_msg(vc, "view", 0, 0, 0, 0) : 0;
+        uint64_t collection = r_is_objc_ptr(vc)
+            ? gl_safe_msg(vc, "overlayModuleCollectionView", 0, 0, 0, 0) : 0;
+        if (!r_is_objc_ptr(collection) && r_is_objc_ptr(vc)) {
+            uint64_t collectionVC = gl_safe_msg(vc, "moduleCollectionViewController", 0, 0, 0, 0);
+            if (r_is_objc_ptr(collectionVC))
+                collection = gl_safe_msg(collectionVC, "moduleCollectionView", 0, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(window) && n < cap) roots[n++] = window;
+        if (r_is_objc_ptr(collection) && collection != window && n < cap)
+            roots[n++] = collection;
+        if (r_is_objc_ptr(rootView) && rootView != window && rootView != collection && n < cap)
+            roots[n++] = rootView;
+        if (!r_is_objc_ptr(window) && r_is_objc_ptr(rootView))
+            window = gl_view_window(rootView);
+    }
+    if (n == 0) {
+        uint64_t appCls = r_class("UIApplication");
+        uint64_t app = r_is_objc_ptr(appCls)
+            ? gl_safe_msg(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+        uint64_t wins = r_is_objc_ptr(app) ? gl_safe_msg(app, "windows", 0, 0, 0, 0) : 0;
+        uint64_t wc = gl_array_count(wins);
+        if (wc > 64) wc = 64;
+        for (uint64_t i = 0; i < wc && n < cap; i++) {
+            uint64_t win = gl_array_object(wins, i);
+            if (gl_cc_window_like(win)) roots[n++] = win;
+        }
+        if (n > 0) window = roots[0];
+    }
+    if (hostOut) {
+        uint64_t host = 0;
+        if (r_is_objc_ptr(window)) host = window;
+        else if (n > 0) {
+            host = gl_view_window(roots[0]);
+            if (!r_is_objc_ptr(host)) host = roots[0];
+        }
+        *hostOut = host;
+    }
+    return n;
+}
+
+static bool gl_cc_view_is_chrome(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return true;
+    char cls[192] = {0};
+    ch_read_class_name(view, cls, sizeof(cls));
+    if (!cls[0] || strcmp(cls, "<none>") == 0) return false;
+    static const char *parts[] = {
+        "Background", "Shadow", "Dimming", "Separator", "Gravity", "PageControl",
+        "ScrollIndicator", "Gradient", "Header", "StatusBar", "Grabber", "Effect",
+        "Material", "Blur", "Overlay", NULL
+    };
+    for (int i = 0; parts[i]; i++) {
+        if (strstr(cls, parts[i]) != NULL) return true;
+    }
+    return false;
+}
+
+static bool gl_cc_module_class(uint64_t view)
+{
+    if (!r_is_objc_ptr(view)) return false;
+    char cls[192] = {0};
+    ch_read_class_name(view, cls, sizeof(cls));
+    if (!cls[0] || strcmp(cls, "<none>") == 0) return false;
+    if (strstr(cls, "ModuleCollection") != NULL || strstr(cls, "ScrollView") != NULL)
+        return false;
+    return strstr(cls, "ModuleContainerView") != NULL ||
+           strstr(cls, "ModuleView") != NULL ||
+           strstr(cls, "ControlHostView") != NULL ||
+           strstr(cls, "ControlContainerView") != NULL ||
+           strstr(cls, "ControlTemplateView") != NULL;
+}
+
+static int gl_cc_collect_from_root(uint64_t root,
+                                   uint64_t overlay,
+                                   GL_CGRect overlayBounds,
+                                   uint64_t *items,
+                                   int existing,
+                                   int cap)
+{
+    (void)overlayBounds;
+    if (!r_is_objc_ptr(root) || !items || existing >= cap) return 0;
+    enum { QMAX = 512 };
+    uint64_t q[QMAX] = {0};
+    uint8_t depth[QMAX] = {0};
+    int head = 0, tail = 0;
+    q[tail] = root;
+    depth[tail] = 0;
+    tail++;
+    int added = 0;
+
+    while (head < tail && existing + added < cap) {
+        uint64_t view = q[head];
+        uint8_t d = depth[head];
+        head++;
+        if (!r_is_objc_ptr(view) || view == overlay) continue;
+        if (gl_item_seen(items, existing + added, view)) continue;
+
+        bool moduleClass = gl_cc_module_class(view);
+        if (moduleClass) {
+            if (!gl_view_is_hidden(view) && !gl_cc_view_is_chrome(view))
+                items[existing + added++] = view;
+            continue;
+        }
+
+        uint64_t subs = r_msg2_main_retained(view, "subviews");
+        uint64_t cn = r_is_objc_ptr(subs) ? gl_array_count(subs) : 0;
+        if (cn > 96) cn = 96;
+        if (d < 12) {
+            for (uint64_t i = 0; i < cn && tail < QMAX; i++) {
+                uint64_t child = gl_array_object(subs, i);
+                if (!r_is_objc_ptr(child) || child == overlay) continue;
+                if (gl_item_seen(items, existing + added, child)) continue;
+                q[tail] = child;
+                depth[tail] = d + 1;
+                tail++;
+            }
+        }
+        if (r_is_objc_ptr(subs)) gl_release(subs);
+    }
+    return added;
+}
+
+static int gl_cc_collect_collection_fallback(const uint64_t *roots,
+                                             int rootCount,
+                                             uint64_t overlay,
+                                             GL_CGRect overlayBounds,
+                                             uint64_t *items,
+                                             int existing,
+                                             int cap)
+{
+    int added = 0;
+    for (int r = 0; r < rootCount && existing + added < cap; r++) {
+        uint64_t root = roots[r];
+        if (!r_is_objc_ptr(root)) continue;
+        if (!gl_class_name_contains(root, "CollectionView")) continue;
+        uint64_t subs = r_msg2_main_retained(root, "subviews");
+        uint64_t cn = r_is_objc_ptr(subs) ? gl_array_count(subs) : 0;
+        if (cn > 96) cn = 96;
+        for (uint64_t i = 0; i < cn && existing + added < cap; i++) {
+            uint64_t child = gl_array_object(subs, i);
+            if (!r_is_objc_ptr(child) || child == overlay) continue;
+            if (gl_item_seen(items, existing + added, child)) continue;
+            if (gl_view_is_hidden(child) || gl_cc_view_is_chrome(child)) continue;
+            GL_CGRect bounds;
+            GL_CGRect rect;
+            if (!gl_get_rect(child, "bounds", &bounds) || !gl_rect_valid(bounds)) continue;
+            if (!gl_convert_rect_to_view(child, bounds, overlay, &rect) ||
+                !gl_rect_valid(rect)) continue;
+            if (!gl_rect_overlaps_bounds(rect, overlayBounds)) continue;
+            if (rect.w < 24.0 || rect.h < 24.0) continue;
+            if (rect.w > overlayBounds.w * 0.98 && rect.h > overlayBounds.h * 0.98) continue;
+            items[existing + added++] = child;
+        }
+        if (r_is_objc_ptr(subs)) gl_release(subs);
+    }
+    return added;
+}
+
+static bool gl_build_control_center_group(uint64_t groups, CHGravityConfig config)
+{
+    uint64_t roots[6] = {0};
+    uint64_t host = 0;
+    int rootCount = gl_control_center_roots(roots, 6, &host);
+    if (rootCount <= 0 || !r_is_objc_ptr(host)) {
+        ch_logf("[GRAVITY] Control Center: window/view unavailable\n");
+        return false;
+    }
+    for (int i = 0; i < rootCount; i++) {
+        if (!r_is_objc_ptr(roots[i])) continue;
+        if (r_responds_main(roots[i], "layoutIfNeeded"))
+            r_msg2_main(roots[i], "layoutIfNeeded", 0, 0, 0, 0);
+    }
+
+    GL_CGRect hostBounds;
+    GL_CGRect overlayFrame = {0};
+    if (!gl_get_rect(host, "bounds", &hostBounds) || !gl_rect_valid(hostBounds)) {
+        ch_logf("[GRAVITY] Control Center: host bounds invalid\n");
+        return false;
+    }
+    uint64_t overlay = gl_overlay_in_host(host, hostBounds, &overlayFrame);
+    if (!r_is_objc_ptr(overlay)) {
+        ch_logf("[GRAVITY] Control Center: overlay creation failed\n");
+        return false;
+    }
+    GL_CGRect overlayBounds = {0.0, 0.0, overlayFrame.w, overlayFrame.h};
+
+    enum { CC_CAND_CAP = 64, CC_ITEM_CAP = 48 };
+    uint64_t candidates[CC_CAND_CAP] = {0};
+    int candidateCount = 0;
+    uint32_t oldSettle = r_settle_us(0);
+    for (int i = 0; i < rootCount && candidateCount < CC_CAND_CAP; i++) {
+        candidateCount += gl_cc_collect_from_root(roots[i], overlay, overlayBounds,
+                                                 candidates, candidateCount, CC_CAND_CAP);
+    }
+    if (candidateCount <= 0) {
+        candidateCount = gl_cc_collect_collection_fallback(roots, rootCount, overlay,
+                                                            overlayBounds, candidates, 0,
+                                                            CC_CAND_CAP);
+    }
+    r_settle_us(oldSettle);
+    if (candidateCount <= 0) {
+        ch_logf("[GRAVITY] Control Center: no module views found\n");
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        return false;
+    }
+
+    uint64_t snapshots = gl_new_remote("NSMutableArray");
+    uint64_t liveItems = gl_new_remote("NSMutableArray");
+    uint64_t liveParents = gl_new_remote("NSMutableArray");
+    uint64_t liveFrames = gl_new_remote("NSMutableArray");
+    uint64_t liveMaskChanged = gl_new_remote("NSMutableArray");
+    uint64_t liveTransformViews = gl_new_remote("NSMutableArray");
+    uint64_t liveTransforms = gl_new_remote("NSMutableArray");
+    uint64_t hiddenIcons = gl_new_remote("NSMutableArray");
+    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(liveItems) ||
+        !r_is_objc_ptr(liveParents) || !r_is_objc_ptr(liveFrames) ||
+        !r_is_objc_ptr(liveMaskChanged) || !r_is_objc_ptr(liveTransformViews) ||
+        !r_is_objc_ptr(liveTransforms) || !r_is_objc_ptr(hiddenIcons)) {
+        if (snapshots) gl_release(snapshots);
+        if (liveItems) gl_release(liveItems);
+        if (liveParents) gl_release(liveParents);
+        if (liveFrames) gl_release(liveFrames);
+        if (liveMaskChanged) gl_release(liveMaskChanged);
+        if (liveTransformViews) gl_release(liveTransformViews);
+        if (liveTransforms) gl_release(liveTransforms);
+        if (hiddenIcons) gl_release(hiddenIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        return false;
+    }
+
+    uint64_t accepted[CC_ITEM_CAP] = {0};
+    int acceptedCount = 0;
+    int added = 0;
+    int liveFallback = 0;
+    int captureFails = 0;
+    oldSettle = r_settle_us(0);
+    for (int i = 0; i < candidateCount && acceptedCount < CC_ITEM_CAP; i++) {
+        uint64_t view = candidates[i];
+        if (!r_is_objc_ptr(view) || gl_view_is_hidden(view)) continue;
+        if (gl_view_has_ancestor_in(view, accepted, acceptedCount)) continue;
+
+        GL_CGRect bounds;
+        GL_CGRect rect;
+        if (!gl_get_rect(view, "bounds", &bounds) || !gl_rect_valid(bounds)) continue;
+        if (!gl_convert_rect_to_view(view, bounds, overlay, &rect) || !gl_rect_valid(rect)) continue;
+        if (!gl_rect_overlaps_bounds(rect, overlayBounds)) continue;
+        if (rect.w < 24.0 || rect.h < 24.0) continue;
+        if (rect.w > overlayBounds.w * 0.98 && rect.h > overlayBounds.h * 0.98) continue;
+        double area = rect.w * rect.h;
+        double overlayArea = overlayBounds.w * overlayBounds.h;
+        if (overlayArea > 0.0 && area > overlayArea * 0.75) continue;
+
+        uint64_t physicsItem = 0;
+        uint64_t snapshot = gl_snapshot_for_view(view, bounds, rect, true, false);
+        if (r_is_objc_ptr(snapshot)) {
+            r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
+            gl_set_double(view, "setAlpha:", 0.0);
+            gl_set_bool(view, "setHidden:", true);
+            gl_array_add(hiddenIcons, view);
+            physicsItem = snapshot;
+        } else {
+            uint64_t parent = gl_safe_msg(view, "superview", 0, 0, 0, 0);
+            GL_CGRect originalFrame;
+            if (!r_is_objc_ptr(parent) ||
+                !gl_get_rect(view, "frame", &originalFrame) ||
+                !gl_rect_valid(originalFrame)) {
+                captureFails++;
+                continue;
+            }
+            uint64_t frameValue = gl_value_with_rect(originalFrame);
+            if (!r_is_objc_ptr(frameValue)) {
+                captureFails++;
+                continue;
+            }
+            GL_CGAffineTransform originalTransform = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+            bool resetTransform = gl_get_transform(view, &originalTransform) &&
+                !gl_transform_is_identity(originalTransform);
+            uint64_t transformValue = 0;
+            if (resetTransform) {
+                transformValue = gl_value_with_transform(originalTransform);
+                if (!r_is_objc_ptr(transformValue)) {
+                    captureFails++;
+                    continue;
+                }
+            }
+            bool hadMask = true;
+            if (r_responds_main(view, "translatesAutoresizingMaskIntoConstraints"))
+                hadMask = (r_msg2_main(view, "translatesAutoresizingMaskIntoConstraints",
+                                       0, 0, 0, 0) & 0xff) != 0;
+            if (!hadMask && r_responds_main(view, "setTranslatesAutoresizingMaskIntoConstraints:")) {
+                gl_set_bool(view, "setTranslatesAutoresizingMaskIntoConstraints:", true);
+                gl_array_add(liveMaskChanged, view);
+            }
+            if (resetTransform) {
+                gl_reset_transform(view);
+                gl_array_add(liveTransformViews, view);
+                gl_array_add(liveTransforms, transformValue);
+            }
+            gl_array_add(liveItems, view);
+            gl_array_add(liveParents, parent);
+            gl_array_add(liveFrames, frameValue);
+            r_msg2_main(overlay, "addSubview:", view, 0, 0, 0);
+            gl_set_rect(view, "setFrame:", rect);
+            physicsItem = view;
+            liveFallback++;
+        }
+        if (!r_is_objc_ptr(physicsItem)) continue;
+        accepted[acceptedCount++] = view;
+        gl_array_add(snapshots, physicsItem);
+        added++;
+    }
+    r_settle_us(oldSettle);
+
+    if (added <= 0) {
+        ch_logf("[GRAVITY] Control Center: no module snapshots captured (candidates=%d fails=%d).\n",
+               candidateCount, captureFails);
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_restore_live_mask_flags(liveMaskChanged);
+        gl_restore_live_transforms(liveTransformViews, liveTransforms);
+        gl_relayout_live_parents(liveParents);
+        gl_restore_hidden_views(hiddenIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
+        gl_release(liveMaskChanged);
+        gl_release(liveTransformViews);
+        gl_release(liveTransforms);
+        gl_release(hiddenIcons);
+        return false;
+    }
+
+    uint64_t animator = gl_animator_for_reference_view(overlay);
+    uint64_t pendingBehaviors = r_is_objc_ptr(animator) ? gl_new_remote("NSMutableArray") : 0;
+    if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(pendingBehaviors)) {
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_restore_live_mask_flags(liveMaskChanged);
+        gl_restore_live_transforms(liveTransformViews, liveTransforms);
+        gl_relayout_live_parents(liveParents);
+        gl_restore_hidden_views(hiddenIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        if (r_is_objc_ptr(animator)) gl_release(animator);
+        if (r_is_objc_ptr(pendingBehaviors)) gl_release(pendingBehaviors);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
+        gl_release(liveMaskChanged);
+        gl_release(liveTransformViews);
+        gl_release(liveTransforms);
+        gl_release(hiddenIcons);
+        return false;
+    }
+
+    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
+    if (r_is_objc_ptr(collision)) {
+        gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+        if (r_responds_main(collision, "setCollisionMode:"))
+            r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
+        gl_array_add(pendingBehaviors, collision);
+        gl_release(collision);
+    }
+
+    // Port of the GravityTiles playground: each Control Center module moves as
+    // one piece with bounce/spin tuned for the rounded tiles.
+    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", snapshots);
+    if (r_is_objc_ptr(itemBehavior)) {
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce > 0.0 ? config.bounce : 0.43);
+        gl_set_double(itemBehavior, "setFriction:", config.friction > 0.0 ? config.friction : 0.24);
+        gl_set_double(itemBehavior, "setDensity:", 1.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance > 0.0 ? config.resistance : 0.35);
+        gl_set_double(itemBehavior, "setAngularResistance:",
+                      config.angularResistance > 0.0 ? config.angularResistance : 0.7);
+        gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
+        if (config.allowsRotation && r_responds_main(itemBehavior, "addAngularVelocity:forItem:")) {
+            uint64_t n = gl_array_count(snapshots);
+            if (n > 256) n = 256;
+            for (uint64_t j = 0; j < n; j++) {
+                uint64_t item = gl_array_object(snapshots, j);
+                if (!r_is_objc_ptr(item)) continue;
+                double spin = 0.42 + 0.09 * (double)(j % 5);
+                if ((j & 1) != 0) spin = -spin;
+                r_msg2_main_raw(itemBehavior, "addAngularVelocity:forItem:",
+                                &spin, sizeof(spin), &item, sizeof(item),
+                                NULL, 0, NULL, 0);
+            }
+        }
+        gl_array_add(pendingBehaviors, itemBehavior);
+        gl_release(itemBehavior);
+    }
+
+    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", snapshots);
+    if (r_is_objc_ptr(gravity)) {
+        gl_set_double(gravity, "setAngle:", s_gravity_angle);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude > 0.0 ? config.magnitude : 1.0);
+        gl_array_add(pendingBehaviors, gravity);
+    }
+
+    uint64_t ctrl = gl_control_center_controller(false);
+    uint64_t group = gl_new_remote("NSMutableDictionary");
+    if (r_is_objc_ptr(group)) {
+        gl_dict_set(group, "animator", animator);
+        gl_dict_set(group, "pendingBehaviors", pendingBehaviors);
+        gl_dict_set(group, "snapshots", snapshots);
+        gl_dict_set(group, "liveItems", liveItems);
+        gl_dict_set(group, "liveParents", liveParents);
+        gl_dict_set(group, "liveFrames", liveFrames);
+        gl_dict_set(group, "liveMaskChanged", liveMaskChanged);
+        gl_dict_set(group, "liveTransformViews", liveTransformViews);
+        gl_dict_set(group, "liveTransforms", liveTransforms);
+        gl_dict_set(group, "hiddenIcons", hiddenIcons);
+        gl_dict_set(group, "overlay", overlay);
+        gl_dict_set(group, "controlCenter", animator);
+        if (r_is_objc_ptr(gravity)) {
+            gl_dict_set(group, "ccGravityBehavior", gravity);
+            gl_register_gravity_behavior(gravity);
+        }
+        if (r_is_objc_ptr(ctrl)) gl_dict_set(group, "ccController", ctrl);
+        gl_array_add(groups, group);
+        gl_release(group);
+    } else {
+        gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_restore_live_mask_flags(liveMaskChanged);
+        gl_restore_live_transforms(liveTransformViews, liveTransforms);
+        gl_relayout_live_parents(liveParents);
+        gl_restore_hidden_views(hiddenIcons);
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+        gl_release(animator);
+        gl_release(pendingBehaviors);
+        gl_release(overlay);
+        gl_release(snapshots);
+        gl_release(liveItems);
+        gl_release(liveParents);
+        gl_release(liveFrames);
+        gl_release(liveMaskChanged);
+        gl_release(liveTransformViews);
+        gl_release(liveTransforms);
+        gl_release(hiddenIcons);
+        if (r_is_objc_ptr(gravity)) gl_release(gravity);
+        return false;
+    }
+
+    ch_logf("[GRAVITY] Captured Control Center: %d module(s), %d live fallback(s), %.0fx%.0f pt\n",
+           added, liveFallback, overlayFrame.w, overlayFrame.h);
+    if (r_is_objc_ptr(gravity)) gl_release(gravity);
+    gl_release(animator);
+    gl_release(pendingBehaviors);
+    gl_release(overlay);
+    gl_release(snapshots);
+    gl_release(liveItems);
+    gl_release(liveParents);
+    gl_release(liveFrames);
+    gl_release(liveMaskChanged);
+    gl_release(liveTransformViews);
+    gl_release(liveTransforms);
+    gl_release(hiddenIcons);
+    return true;
+}
+
+static int gl_release_pending_group_behaviors(uint64_t group)
+{
+    if (!r_is_objc_ptr(group)) return 0;
+    if (r_is_objc_ptr(gl_dict_get(group, "started"))) return 0;
+    uint64_t animator = gl_dict_get(group, "animator");
+    uint64_t behaviors = gl_dict_get(group, "pendingBehaviors");
+    if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(behaviors)) return 0;
+    uint64_t n = gl_array_count(behaviors);
+    if (n > 16) n = 16;
+    for (uint64_t j = 0; j < n; j++) {
+        uint64_t behavior = gl_array_object(behaviors, j);
+        if (r_is_objc_ptr(behavior))
+            r_msg2_main(animator, "addBehavior:", behavior, 0, 0, 0);
+    }
+    gl_dict_set(group, "started", animator);
+    return 1;
+}
+
+static void gl_teardown_control_center_group(uint64_t group)
+{
+    if (!r_is_objc_ptr(group)) return;
+    uint64_t gravity = gl_dict_get(group, "ccGravityBehavior");
+    gl_unregister_gravity_behavior(gravity);
+
+    uint64_t animator = gl_dict_get(group, "animator");
+    if (r_is_objc_ptr(animator))
+        r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
+
+    uint64_t snapshots = gl_dict_get(group, "snapshots");
+    uint64_t sn = gl_array_count(snapshots);
+    if (sn > 256) sn = 256;
+    for (uint64_t j = 0; j < sn; j++) {
+        uint64_t item = gl_array_object(snapshots, j);
+        if (r_is_objc_ptr(item))
+            r_msg2_main(item, "removeFromSuperview", 0, 0, 0, 0);
+    }
+
+    uint64_t liveItems = gl_dict_get(group, "liveItems");
+    uint64_t liveParents = gl_dict_get(group, "liveParents");
+    uint64_t liveFrames = gl_dict_get(group, "liveFrames");
+    uint64_t liveMaskChanged = gl_dict_get(group, "liveMaskChanged");
+    uint64_t liveTransformViews = gl_dict_get(group, "liveTransformViews");
+    uint64_t liveTransforms = gl_dict_get(group, "liveTransforms");
+    uint64_t hiddenIcons = gl_dict_get(group, "hiddenIcons");
+    uint64_t overlay = gl_dict_get(group, "overlay");
+    gl_restore_live_items(liveItems, liveParents, liveFrames);
+    gl_restore_live_mask_flags(liveMaskChanged);
+    gl_restore_live_transforms(liveTransformViews, liveTransforms);
+    gl_relayout_live_parents(liveParents);
+    gl_restore_hidden_views(hiddenIcons);
+    if (r_is_objc_ptr(overlay))
+        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
+}
+
+static int gl_teardown_control_center_groups(uint64_t state)
+{
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
+    int torn = 0;
+    for (uint64_t i = count; i > 0; i--) {
+        uint64_t index = i - 1;
+        uint64_t group = gl_array_object(groups, index);
+        if (!r_is_objc_ptr(group)) continue;
+        if (!r_is_objc_ptr(gl_dict_get(group, "controlCenter"))) continue;
+        gl_teardown_control_center_group(group);
+        r_msg2(groups, "removeObjectAtIndex:", index, 0, 0, 0);
+        torn++;
+    }
+    return torn;
+}
+
+static int gl_release_control_center_release_pending(uint64_t groups)
+{
+    uint64_t count = gl_array_count(groups);
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
+    int released = 0;
+    uint32_t oldSettle = r_settle_us(0);
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        if (!r_is_objc_ptr(group)) continue;
+        if (!r_is_objc_ptr(gl_dict_get(group, "controlCenter"))) continue;
+        released += gl_release_pending_group_behaviors(group);
+    }
+    r_settle_us(oldSettle);
+    return released;
+}
+
+// Called from the live accelerometer poll (and the background release path).
+// Control Center modules are only available once SpringBoard has actually
+// presented the overlay, so capture happens on the closed -> open transition
+// and the group is cleaned up again after dismissal.
+static int gl_sync_control_center_physics(uint64_t state)
+{
+    if (!r_is_objc_ptr(state)) return 0;
+    uint64_t groups = gl_dict_get(state, "groups");
+    if (!r_is_objc_ptr(groups)) return 0;
+    uint64_t count = gl_array_count(groups);
+    if (count > GL_GROUP_CAP) count = GL_GROUP_CAP;
+    bool hasGroup = false;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        if (!r_is_objc_ptr(group)) continue;
+        if (r_is_objc_ptr(gl_dict_get(group, "controlCenter"))) {
+            hasGroup = true;
+            break;
+        }
+    }
+
+    if (!s_cc_enabled) {
+        if (hasGroup) return gl_teardown_control_center_groups(state);
+        return 0;
+    }
+
+    uint64_t ctrl = gl_control_center_controller(false);
+    bool presented = gl_control_center_is_presented(ctrl);
+    if (presented) {
+        if (hasGroup) {
+            int released = gl_release_control_center_release_pending(groups);
+            if (released > 0) {
+                s_gravity_animation_active = true;
+                ch_logf("[GRAVITY] Physics released for Control Center (%d group(s))\n", released);
+            }
+            s_cc_presented = true;
+            return released;
+        }
+        double now = gl_monotonic_seconds();
+        if (!s_cc_presented) {
+            s_cc_presented = true;
+            s_cc_attempts = 0;
+            // Let the Control Center presentation animation settle so module
+            // bounds and transforms are captured at their final positions.
+            s_cc_last_attempt = now;
+        }
+        if (s_cc_attempts >= 5) return 0;
+        if (s_cc_last_attempt > 0.0 && now - s_cc_last_attempt < 0.35) return 0;
+        s_cc_last_attempt = now;
+        s_cc_attempts++;
+        if (!gl_build_control_center_group(groups, s_cc_config)) return 0;
+        int released = gl_release_control_center_release_pending(groups);
+        if (released > 0) {
+            s_gravity_animation_active = true;
+            ch_logf("[GRAVITY] Physics released for Control Center (%d group(s))\n", released);
+        }
+        return released;
+    }
+
+    if (hasGroup) {
+        if (gl_control_center_is_dismissing(ctrl)) return 0;
+        int torn = gl_teardown_control_center_groups(state);
+        if (torn > 0)
+            ch_logf("[GRAVITY] Restored Control Center modules (%d group(s))\n", torn);
+    }
+    if (s_cc_presented) {
+        s_cc_presented = false;
+        s_cc_attempts = 0;
+        s_cc_last_attempt = 0.0;
+    }
+    return 0;
+}
+
+static void gl_arm_control_center(CHGravityConfig config)
+{
+    s_cc_config = config;
+    s_cc_enabled = config.includeControlCenter;
+    s_cc_presented = false;
+    s_cc_attempts = 0;
+    s_cc_last_attempt = 0.0;
+    if (s_cc_enabled)
+        ch_logf("[GRAVITY] Control Center physics armed (captures when Control Center opens)\n");
+}
+
 static bool gl_gravity_stop_inner(void)
 {
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    s_cc_enabled = false;
+    s_cc_presented = false;
+    s_cc_attempts = 0;
+    s_cc_last_attempt = 0.0;
 
     uint64_t ctrl = gl_icon_controller();
     if (!r_is_objc_ptr(ctrl)) {
@@ -2105,6 +2951,10 @@ static bool gl_gravity_stop_inner(void)
         uint64_t liveItems = gl_dict_get(group, "liveItems");
         uint64_t liveParents = gl_dict_get(group, "liveParents");
         uint64_t liveFrames = gl_dict_get(group, "liveFrames");
+        uint64_t liveMaskChanged = gl_dict_get(group, "liveMaskChanged");
+        uint64_t liveTransformViews = gl_dict_get(group, "liveTransformViews");
+        uint64_t liveTransforms = gl_dict_get(group, "liveTransforms");
+        uint64_t controlCenter = gl_dict_get(group, "controlCenter");
         uint64_t originalIcons = gl_dict_get(group, "originalIcons");
         uint64_t sources   = gl_dict_get(group, "sources");
         uint64_t listView  = gl_dict_get(group, "listView");
@@ -2151,8 +3001,15 @@ static bool gl_gravity_stop_inner(void)
         }
 
         gl_restore_live_items(liveItems, liveParents, liveFrames);
+        gl_restore_live_mask_flags(liveMaskChanged);
+        gl_restore_live_transforms(liveTransformViews, liveTransforms);
+        if (r_is_objc_ptr(controlCenter))
+            gl_relayout_live_parents(liveParents);
         restoredIcons += gl_unhide_icon_array(originalIcons);
-        gl_restore_hidden_icons(hiddenIcons);
+        if (r_is_objc_ptr(controlCenter))
+            gl_restore_hidden_views(hiddenIcons);
+        else
+            gl_restore_hidden_icons(hiddenIcons);
         gl_set_array_views_alpha(sources, 1.0);
         if (r_is_objc_ptr(listView)) {
             gl_set_double(listView, "setAlpha:", 1.0);
@@ -2199,19 +3056,11 @@ bool ch_gravity_start_pending(void)
         uint64_t group = gl_array_object(groups, i);
         if (!r_is_objc_ptr(group)) continue;
         if (r_is_objc_ptr(gl_dict_get(group, "started"))) continue;
-        uint64_t animator = gl_dict_get(group, "animator");
-        uint64_t behaviors = gl_dict_get(group, "pendingBehaviors");
-        if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(behaviors)) continue;
-        uint64_t n = gl_array_count(behaviors);
-        if (n > 16) n = 16;
-        for (uint64_t j = 0; j < n; j++) {
-            uint64_t behavior = gl_array_object(behaviors, j);
-            if (r_is_objc_ptr(behavior))
-                r_msg2_main(animator, "addBehavior:", behavior, 0, 0, 0);
-        }
-        gl_dict_set(group, "started", animator);
-        started++;
+        // Control Center tiles stay staged until Control Center is presented.
+        if (r_is_objc_ptr(gl_dict_get(group, "controlCenter"))) continue;
+        started += gl_release_pending_group_behaviors(group);
     }
+    (void)gl_sync_control_center_physics(state);
     r_settle_us(oldSettle);
     if (started > 0) {
         s_gravity_animation_active = true;
@@ -2239,6 +3088,10 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     s_gravity_animation_active = false;
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    s_cc_enabled = false;
+    s_cc_presented = false;
+    s_cc_attempts = 0;
+    s_cc_last_attempt = 0.0;
 
     uint64_t iconViewCls = r_class("SBIconView");
     if (!r_is_objc_ptr(iconViewCls)) {
@@ -2357,6 +3210,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
         gl_dict_set(state, "groups", groups);
         gl_set_state(ctrl, state);
         s_gravity_animation_active = true;
+        gl_arm_control_center(config);
         ch_logf("[GRAVITY] Physics started — groups=%d home=%d dock=%d visiblePages=%d\n",
                built, homeBuilt, dockBuilt, count);
         ch_logf("[WARN] TO STOP GRAVITY: USE APP SWITCHER TO RETURN TO CYANIDE AND DEACTIVATE.\n");
@@ -2460,6 +3314,7 @@ static bool gl_gravity_apply_inner(CHGravityConfig config)
     gl_dict_set(state, "groups", groups);
     gl_set_state(ctrl, state);
     s_gravity_animation_active = true;
+    gl_arm_control_center(config);
     ch_logf("[GRAVITY] Physics started — magnitude=%.1fx, bounce=%.2f, friction=%.2f%s\n",
            config.magnitude, config.bounce, config.friction,
            dockBuilt ? ", dock included" : "");
@@ -2611,6 +3466,9 @@ bool ch_gravity_poll_motion(void)
     uint64_t ctrl = gl_icon_controller();
     uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
     if (!r_is_objc_ptr(state)) { r_settle_us(oldSettle); return false; }
+    // Control Center is captured and released while it is presented, so sync
+    // here independently of whether a motion sample is available.
+    (void)gl_sync_control_center_physics(state);
     uint64_t manager = gl_dict_get(state, "motionManager");
     if (!r_is_objc_ptr(manager)) { r_settle_us(oldSettle); return false; }
     uint64_t motion = gl_safe_msg(manager, "deviceMotion", 0, 0, 0, 0);
@@ -2684,10 +3542,15 @@ void ch_gravity_forget(void)
 {
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    s_cc_enabled = false;
+    s_cc_presented = false;
+    s_cc_attempts = 0;
+    s_cc_last_attempt = 0.0;
 }
 
 bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude, double bounce,
-                         double friction, double resistance, double angularResistance, double explosionForce)
+                         double friction, double resistance, double angularResistance, double explosionForce,
+                         bool includeControlCenter)
 {
     CHGravityConfig config = {
         .includeDock = includeDock,
@@ -2698,6 +3561,7 @@ bool ch_gravity_apply_ex(bool includeDock, bool allowsRotation, double magnitude
         .resistance = resistance,
         .angularResistance = angularResistance,
         .explosionForce = explosionForce,
+        .includeControlCenter = includeControlCenter,
     };
     return ch_gravity_apply(config);
 }
