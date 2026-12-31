@@ -2,6 +2,40 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct MobileGoosePlaceholder: View {
+    static let name = "MobileGoose"
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("A mischievous goose will wander across your screen and bring you notes and memes.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let source = URL(string: "https://github.com/pixelomer/MobileGoose") {
+                    Link("Original project by pixelomer ↗", destination: source)
+                        .font(.subheadline)
+                }
+            }
+            .padding(.vertical, 4)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "bird.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.orange, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Self.name).font(.body.weight(.semibold))
+                    Text("Coming soon").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("preview.mobileGoose")
+    }
+}
+
 private enum Sheet: Identifiable {
     case create, host, cylinder, icons, export(URL)
     var id: String { String(describing: self) }
@@ -336,7 +370,10 @@ private enum Sheet: Identifiable {
                                 let matches = query.isEmpty || item.recipe.name.localizedCaseInsensitiveContains(query)
                                 return matches && (!changedOnly || saved.first(where: { $0.id == item.id }) != item)
                             }
-                            if visible.isEmpty {
+                            let showGoose = !changedOnly &&
+                                (query.isEmpty || MobileGoosePlaceholder.name.localizedCaseInsensitiveContains(query)) &&
+                                !config.library.entries.contains { $0.recipe.name.localizedCaseInsensitiveCompare(MobileGoosePlaceholder.name) == .orderedSame }
+                            if visible.isEmpty && !showGoose {
                                 Text("No matching tweaks").foregroundStyle(.secondary)
                             }
                             ForEach(visible) { entry in
@@ -358,6 +395,7 @@ private enum Sheet: Identifiable {
                                 )
                                 .id(entry.id)
                             }
+                            if showGoose { MobileGoosePlaceholder() }
                         } header: {
                             Color.clear.frame(height: 0)
                         }
