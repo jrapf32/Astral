@@ -166,6 +166,18 @@ struct TweakRow: View {
                             edit { try $0.set(entry.id, p.id, new) }
                         }))
                     }
+                    if entry.bundled && entry.id == "lara.gravity" {
+                        Toggle(isOn: .constant(false)) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Control Center Physics")
+                                Text("Coming soon")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(true)
+                        .accessibilityIdentifier("gravity.controlCenterPhysics")
+                    }
                     HStack(spacing: 10) {
                         Button("Reset") { edit { $0.reset(entry.id) } }
                             .disabled(!edited)
