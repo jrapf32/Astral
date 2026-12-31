@@ -94,6 +94,8 @@ Astral uses DarkSword on supported earlier releases and Terminus on supported iO
 
 ## Credits
 
+- [pixelomer’s MobileGoose](https://github.com/pixelomer/MobileGoose) inspired the in-app geese and gift deliveries. Enable MobileGoose in Tweak Loader to show it on Astral’s main tabs. It runs only inside Astral and saves its settings immediately.
+
 **Main developers** · [jrapf32](https://github.com/jrapf32) and [Alexander124234](https://github.com/Alexander124234)
 
 ### Original project and contributors

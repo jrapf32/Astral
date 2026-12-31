@@ -2,13 +2,24 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct MobileGoosePlaceholder: View {
+private struct MobileGooseControls: View {
     static let name = "MobileGoose"
+    @AppStorage("goose.enabled") private var enabled = false
+    @AppStorage("goose.count") private var count = 1
+    @AppStorage("goose.notes") private var notes = true
+    @AppStorage("goose.pictures") private var pictures = true
+    @AppStorage("goose.limit") private var limit = 3
 
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
-                Text("A mischievous goose will wander across your screen and bring you notes and memes.")
+                Toggle("Show in Astral", isOn: $enabled)
+                Stepper("Geese: \(count)", value: $count, in: 1...5)
+                Toggle("Bring notes", isOn: $notes)
+                Toggle("Bring pictures", isOn: $pictures)
+                Stepper("Gift limit: \(limit)", value: $limit, in: 1...5)
+                    .disabled(!notes && !pictures)
+                Text("Changes take effect immediately inside Astral. Tap a gift to dismiss it.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if let source = URL(string: "https://github.com/pixelomer/MobileGoose") {
@@ -27,7 +38,7 @@ private struct MobileGoosePlaceholder: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Self.name).font(.body.weight(.semibold))
-                    Text("Coming soon").font(.caption).foregroundStyle(.secondary)
+                    Text(enabled ? "In Astral · On" : "In Astral · Off").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: 44)
@@ -371,8 +382,7 @@ private enum Sheet: Identifiable {
                                 return matches && (!changedOnly || saved.first(where: { $0.id == item.id }) != item)
                             }
                             let showGoose = !changedOnly &&
-                                (query.isEmpty || MobileGoosePlaceholder.name.localizedCaseInsensitiveContains(query)) &&
-                                !config.library.entries.contains { $0.recipe.name.localizedCaseInsensitiveCompare(MobileGoosePlaceholder.name) == .orderedSame }
+                                (query.isEmpty || MobileGooseControls.name.localizedCaseInsensitiveContains(query))
                             if visible.isEmpty && !showGoose {
                                 Text("No matching tweaks").foregroundStyle(.secondary)
                             }
@@ -395,7 +405,7 @@ private enum Sheet: Identifiable {
                                 )
                                 .id(entry.id)
                             }
-                            if showGoose { MobileGoosePlaceholder() }
+                            if showGoose { MobileGooseControls() }
                         } header: {
                             Color.clear.frame(height: 0)
                         }

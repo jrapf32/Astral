@@ -89,6 +89,7 @@ struct AstralApp: App {
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(taboptions.settings)
             }
+            .overlay { AstralGooseOverlay() }
             .environment(\.astralTab, $selectedtab)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: selectedtab)
             .accentColor(AstralPalette.color(accent))
